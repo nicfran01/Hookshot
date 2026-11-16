@@ -350,7 +350,13 @@ int hos_sdl_audio_open(int freq, int channels, int s16, void (*pull)(void *user,
         const struct { uint32_t format; int channels, freq; } spec = {format, channels, freq};
         void *stream = CALL(void *(*)(uint32_t, const void *, void (*)(void *, void *, int, int), void *), OpenAudioDeviceStream)(
             0xFFFFFFFFu /* the default output */, &spec, pull3, p);
-        if (stream && CALL(_Bool (*)(void *), ResumeAudioStreamDevice)(stream)) return 1;
+        if (stream && CALL(_Bool (*)(void *), ResumeAudioStreamDevice)(stream)) {
+            /* (raiders, T18) what the device runs at: the sample frames SDL asks for per callback */
+            const char *frames = env_samples ? env_samples : "480";
+            hos_log("sdl: audio device SDL3, %d Hz, %d channels, %s, %s sample frames a callback", freq, channels,
+                    s16 ? "S16" : "F32", frames);
+            return 1;
+        }
         free(p);
         return 0;
     }
@@ -373,6 +379,9 @@ int hos_sdl_audio_open(int freq, int channels, int s16, void (*pull)(void *user,
         free(p);
         return 0;
     }
+    /* (raiders, T18) what SDL gave: its device buffer is the callback size (the latency floor with the mixer's queue) */
+    hos_log("sdl: audio device SDL2, %d Hz, %d channels, format 0x%04x, %u sample frames a callback (%.1f ms)", have.freq,
+            have.channels, have.format, have.samples, have.freq ? 1000.0 * have.samples / have.freq : 0.0);
     CALL(void (*)(uint32_t, int), PauseAudioDevice)(dev, 0);
     return 1;
 }

@@ -1261,10 +1261,16 @@ typedef struct {
     WAVEHDR *q[64];
     int head, count;
     DWORD pos;
+    int fed;   /* (raiders, T18) blocks were played since the queue last ran dry */
 } WaveOut;
+/* (raiders, T18) Underruns: SDL asked for more than the queue held after it had been playing (an audible gap: SDL plays
+   the rest as silence). Counted once a gap, and the silence in bytes; host/nn_audio.c logs them (au_underruns). The start,
+   before the first block, is not one. */
+volatile unsigned hos_waveout_underruns, hos_waveout_silent_bytes;
 static void wave_pull(void *user, uint8_t *out, int len) {
     WaveOut *w = (WaveOut *)user;
     pthread_mutex_lock(&w->mu);
+    if (w->count) w->fed = 1;
     while (len > 0 && w->count) {
         WAVEHDR *h = w->q[w->head];
         DWORD k = h->dwBufferLength - w->pos;
@@ -1276,6 +1282,11 @@ static void wave_pull(void *user, uint8_t *out, int len) {
             w->head = (w->head + 1) % 64, w->count--, w->pos = 0;
         }
     }
+    if (len > 0 && w->fed) {   /* (raiders, T18) */
+        w->fed = 0;
+        __atomic_add_fetch(&hos_waveout_underruns, 1, __ATOMIC_RELAXED);
+    }
+    if (len > 0 && !w->fed && hos_waveout_underruns) __atomic_add_fetch(&hos_waveout_silent_bytes, (unsigned)len, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&w->mu);
     if (len > 0) memset(out, 0, (size_t)len);   /* (behind: silence) */
 }
