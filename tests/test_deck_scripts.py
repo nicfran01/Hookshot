@@ -129,6 +129,28 @@ class DeckScriptTests(unittest.TestCase):
             self.assertIn("ignore 0x28de/0x1204,0x054c/0x0ce6", log)
             self.assertIn("C=3", (out / "env.txt").read_text().splitlines())
             self.assertEqual(len([l for l in log if l.startswith("arg ")]), 5)
+            # (T21) --env's lines before the words, a relative frame log in the run's folder; --user-from a fresh copy
+            seed = Path(tmp, "seed")
+            (seed / "save").mkdir(parents=True)
+            (seed / "save" / "save.dat").write_text("seed")
+            lines = Path(tmp, "t21.env")
+            lines.write_text("# a route\n\nHOS_INPUT_SCRIPT=30:A,35:B\nRX_VK_FRAME_LOG=frames.csv\n")
+            r = subprocess.run([bash, script, "t21s", "--env", str(lines), "--user-from", str(seed), "D=4"], capture_output=True,
+                               text=True, env=env, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = root / "work" / "runs" / "t21s"
+            switches = (out / "env.txt").read_text().splitlines()
+            self.assertEqual(switches[-3:], ["HOS_INPUT_SCRIPT=30:A,35:B", "RX_VK_FRAME_LOG=" + str(out / "frames.csv"), "D=4"])
+            log = (out / "hookshot_log.txt").read_text().splitlines()
+            self.assertEqual([l[4:] for l in log if l.startswith("arg ")][-2:], ["--user", str(out / "user")])
+            self.assertEqual((out / "user" / "save" / "save.dat").read_text(), "seed")
+            self.assertFalse((home / ".local/share/raiders-recomp/save").exists(), "the real save folder was written")
+            lines.write_text("not a switch\n")
+            r = subprocess.run([bash, script, "t21t", "--env", str(lines)], capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            r = subprocess.run([bash, script, "t21u", "--env", str(Path(tmp, "none"))], capture_output=True, text=True, env=env,
+                               timeout=30)
+            self.assertEqual(r.returncode, 1, r.stderr)
         run = (DECK / "run.sh").read_text(encoding="utf-8")
         self.assertIn('args=("$R/work/sa/image/image.bin" --romfs "$R/dump/romfs")', run)   # (the same image as run.sh's)
 
