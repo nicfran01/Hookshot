@@ -762,6 +762,19 @@ struct PlayCache {
     std::atomic<int64_t> from_driver{0}, compiled{0}, from_start{0};
 };
 std::atomic<PlayCache*> play_cache{nullptr};   // (null before play, and without pipelineCreationCacheControl)
+// (raiders, T21) Play's pipelines since the start, over every generation (a save takes a generation's counts away with it): what a
+// first visit costs, for play_pipeline_totals and the status line. Each one compiled is also a "vk: pipeline compiled in play" line
+struct PlayTotals {
+    std::atomic<int64_t> compiled{0}, from_driver{0}, from_start{0}, compile_us{0};
+    std::atomic<int64_t> hits{0}, unknown{0};   // (without the play caches: a cache hit by the creation feedback; no valid feedback)
+};
+PlayTotals play_totals;
+std::atomic<bool> play_begun{false};   // (raiders, T21: play_cache_begin was called, whether or not the play caches are on)
+void play_compiled(int64_t us) {   // (raiders, T21) a pipeline no cache had, compiled now, in play: up to 4000 lines, all counted
+    play_totals.compile_us.fetch_add(us);
+    const int64_t n = play_totals.compiled.fetch_add(1) + 1;
+    if (n <= 4000) logf("vk: pipeline compiled in play (%.1f ms, %lld so far)", us / 1000.0, (long long)n);
+}
 uint32_t play_seq = 0;                         // (the highest play file number read or written)
 constexpr size_t kPlayFilesKept = 16;
 std::string play_path(uint32_t n) {
@@ -827,6 +840,7 @@ PlayCache* play_cache_make() {
 }
 /// (the start-up done, vk_main's start) play begins: what is made from now on goes into the play generations
 void play_cache_begin() {
+    play_begun.store(true);   // (raiders, T21)
     static const bool off = getenv("RX_VK_PLAY_CACHE") && atoi(getenv("RX_VK_PLAY_CACHE")) == 0;
     if (off || !pcache || !dev.vk13.pipelineCreationCacheControl || play_cache.load()) return;
     if (PlayCache* g = play_cache_make()) {
@@ -875,7 +889,29 @@ void play_cache_save() {
 template <class CI>
 VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
     PlayCache* g = play_cache.load();
-    if (!g) return create(pcache, ci, pl);
+    if (!g) {
+        // (raiders, T21) in play without the play caches (pcache made only after play began, by a start that prepared nothing; a
+        // device without pipelineCreationCacheControl; RX_VK_PLAY_CACHE=0): counted from the pipeline creation feedback (core in
+        // Vulkan 1.3), which changes nothing of what is made. Its cache hit is pcache's (whether a driver also says so for its own
+        // disk cache is the driver's: a "compiled" may then be a fast one from that cache)
+        if (!play_begun.load(std::memory_order_relaxed) || dev.props.apiVersion < VK_API_VERSION_1_3) return create(pcache, ci, pl);
+        VkPipelineCreationFeedback fb{};
+        VkPipelineCreationFeedbackCreateInfo fi{};
+        fi.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO;
+        fi.pNext = ci->pNext, fi.pPipelineCreationFeedback = &fb;
+        CI fed = *ci;
+        fed.pNext = &fi;
+        const auto t0 = std::chrono::steady_clock::now();
+        const VkResult r = create(pcache, &fed, pl);
+        if (r == VK_SUCCESS) {
+            if (!(fb.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT)) play_totals.unknown.fetch_add(1);
+            else if (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) play_totals.hits.fetch_add(1);
+            else if (!(ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT))
+                play_compiled(fb.duration ? (int64_t)(fb.duration / 1000) :
+                              std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+        }
+        return r;
+    }
     const bool ask_only = (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) != 0;
     // (counted in before it is used: a save takes the generation away only once its count is back to 0)
     for (;;) {
@@ -889,15 +925,21 @@ VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline
     VkResult r = create(g->cache, &ask, pl);
     if (r == VK_SUCCESS) {
         g->built.fetch_add(1), g->from_driver.fetch_add(1);
+        play_totals.from_driver.fetch_add(1);   // (raiders, T21)
     } else if (r == VK_PIPELINE_COMPILE_REQUIRED) {
         *pl = VK_NULL_HANDLE;
         r = create(pcache, &ask, pl);
         if (r == VK_SUCCESS) {
             g->from_start.fetch_add(1);
+            play_totals.from_start.fetch_add(1);   // (raiders, T21)
         } else if (r == VK_PIPELINE_COMPILE_REQUIRED && !ask_only) {
             *pl = VK_NULL_HANDLE;
+            const auto t0 = std::chrono::steady_clock::now();   // (raiders, T21)
             r = create(g->cache, ci, pl);
-            if (r == VK_SUCCESS) g->built.fetch_add(1), g->compiled.fetch_add(1);
+            if (r == VK_SUCCESS) {
+                g->built.fetch_add(1), g->compiled.fetch_add(1);
+                play_compiled(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+            }
         }
     }
     g->users.fetch_sub(1);
@@ -8123,6 +8165,13 @@ void draw_stats2(int64_t* passes, int64_t* mesh, double* pipeline_ms) {
 }
 void draw_stats3(int64_t* pending_skips, int64_t* waits, double* wait_ms) {
     *pending_skips = st_pending_skips, *waits = st_waits, *wait_ms = st_wait_ms;
+}
+// (raiders, T21) play's pipelines since the start: compiled (and the driver's time in them), from the driver's cache, from ours
+void play_pipeline_totals(int64_t* compiled, double* compile_ms, int64_t* from_driver, int64_t* from_start, int64_t* hits,
+                          int64_t* unknown) {
+    *compiled = play_totals.compiled.load(), *compile_ms = play_totals.compile_us.load() / 1000.0;
+    *from_driver = play_totals.from_driver.load(), *from_start = play_totals.from_start.load();
+    *hits = play_totals.hits.load(), *unknown = play_totals.unknown.load();
 }
 bool draw_stats4(int64_t* links, double* link_ms, int64_t* lib_hits, int64_t* lib_cold, int64_t* lib_built, double* lib_build_ms) {
     *links = st_links.load(), *link_ms = st_link_us.load() / 1000.0, *lib_hits = st_lib_hits.load(), *lib_cold = st_lib_cold.load();

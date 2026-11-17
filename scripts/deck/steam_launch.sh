@@ -37,7 +37,9 @@ rm -rf "$run" && mkdir -p "$run" "$HOME/.local/share/raiders-recomp"
     for kv in "$@"; do echo "$kv"; done
 } > "$run/env.txt"
 # (the controller-related part of Steam's environment: names only where a value could be personal; none of these are)
-env | grep -E '^(SteamAppId|SteamGameId|SteamDeck|SteamOS|SDL_GAMECONTROLLER[A-Z_]*|SDL_JOYSTICK[A-Z_]*|SteamVirtualGamepadInfo|ENABLE_VK_LAYER_VALVE[A-Z_]*|XDG_CURRENT_DESKTOP|XDG_SESSION_DESKTOP)=' \
+# (T21) and its shader caches: the Vulkan layers it turns on (lower-case names, e.g. its Fossilize layer), Mesa's cache settings
+# and Fossilize's, which say where the driver's cache of a shortcut's game goes
+env | grep -E '^(SteamAppId|SteamGameId|SteamDeck|SteamOS|SDL_GAMECONTROLLER[A-Z_]*|SDL_JOYSTICK[A-Z_]*|SteamVirtualGamepadInfo|ENABLE_VK_LAYER_VALVE[A-Za-z0-9_]*|MESA_[A-Z_]*|RADV_[A-Z_]*|FOSSILIZE[A-Za-z0-9_]*|STEAM_FOSSILIZE[A-Za-z0-9_]*|XDG_CURRENT_DESKTOP|XDG_SESSION_DESKTOP)=' \
     | sort > "$run/steam_env.txt" || true
 if [ "$raw" = 1 ] && [ -n "${SDL_GAMECONTROLLER_IGNORE_DEVICES:-}" ]; then
     kept=$(printf '%s' "$SDL_GAMECONTROLLER_IGNORE_DEVICES" | tr ',' '\n' | grep -vix '0x28de/0x1205' | paste -sd, - || true)

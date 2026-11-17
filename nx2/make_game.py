@@ -1003,15 +1003,31 @@ def seed_pipelines(out):
     print("the shipped pipeline list: %d KB, built before the first title" % (os.path.getsize(seed) >> 10), flush=True)
 
 
-def ship_state_list(out):
+def state_list_source(cfg, work):
+    """(raiders, T21) Where the game's shipped pipeline state list is: its config's STATE_LIST, ("work", <name>) for a file in
+    the work folder (a list made from the user's own play, never in the repository) or ("root", <parts>...) under the
+    repository; without one, upstream's assets/pipeline_states.bin.xz (Ocarina's: another game's list is of no use)"""
+    import pipeline_states
+    where = getattr(cfg, "STATE_LIST", None)
+    if where is None:
+        return os.path.join(ROOT, *pipeline_states.SHIPPED)
+    if where[0] == "work":
+        return os.path.join(work, *where[1:])
+    if where[0] == "root":
+        return os.path.join(ROOT, *where[1:])
+    raise SystemExit("STATE_LIST %r: its first part is \"work\" or \"root\"" % (where,))
+
+
+def ship_state_list(out, src=None):
     """The pipeline state list made from play of the game on the development PC (assets/pipeline_states.bin.xz: each
     pipeline's stage code keys, vertex and target formats and draw state; hashes and state only, no game code), unpacked as the
     folder's hookshot_pipeline_states_shipped.bin: the first start's shader preparation builds those pipelines before the
     title, from the player's own shaders (hookshot_shaders.bin), instead of compiling each when it is first drawn. Good for
     any build, and optional: a list that is missing or does not read is left out with a line saying so (the release checks
-    stop on it: nx2/pipeline_states.py --check)"""
+    stop on it: nx2/pipeline_states.py --check). (raiders, T21) src: the game's own list (state_list_source)"""
     import pipeline_states
-    src = os.path.join(ROOT, *pipeline_states.SHIPPED)
+    if src is None:
+        src = os.path.join(ROOT, *pipeline_states.SHIPPED)
     dst = os.path.join(out, "hookshot_pipeline_states_shipped.bin")
     if not os.path.isfile(src):
         return
@@ -1759,7 +1775,7 @@ def main(a=None):
     if LINUX and os.path.exists(icon):   # (the window's icon: host/posix/display_sdl.c)
         copy_writable(icon, os.path.join(out, "hookshot.png"))   # (a second build overwrites the first's)
     seed_pipelines(out)
-    ship_state_list(out)
+    ship_state_list(out, state_list_source(select_game(exefs), work))   # (raiders, T21) the game's own list
     language = os.path.join(out, "language.txt")   # (the same text as host/nn_applet.c writes)
     with open(language, "w", encoding="utf-8", newline="\n") as f:
         f.write("# The game's language. Change the line below to one of the codes listed here, save, and start the game again.\n\n%s\n\n" % a.language)

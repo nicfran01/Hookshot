@@ -23,6 +23,9 @@ LIFT_PATCHES = "games.raiders.patches"   # (T06: its hooks do nothing until a pa
 SKIP_PROGRAMS = ()                   # (T07: no default RX_VK_SKIP_PROG for this game)
 VISUAL_WORKAROUNDS = None            # (T07: off)
 PERF_FILES = ("hot_funcs.txt", "hot_order.txt", "raiders_pieces.prof")   # (T22: looked for in work/, all optional)
+# (T21) The shipped pipeline state list: merged from the user's own play (nx2/pipeline_states.py --out work/pipeline_states.bin
+# <lists>...) and kept in the work folder, never in git. Not upstream's assets/pipeline_states.bin.xz, which is Ocarina's
+STATE_LIST = ("work", "pipeline_states.bin")
 # (T11) nvnDeviceGetInteger answers where this game's NVN driver (sdk 21.4.4, sdk+0x659410, run under Unicorn with a zeroed
 # device) differs from host/nvn_native.c devinfo[] (Mario Kart World's 21.4.0 driver). Ids it reads from device state, and the
 # API minor version (deliberately 40 upstream), are not overrides: docs/plans/reports/T11-nvn2.md

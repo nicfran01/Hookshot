@@ -124,6 +124,33 @@ class ShippedList(unittest.TestCase):
                 rc, _ = self.package(rp)
                 self.assertEqual(rc, 1, "the package was made with a list that is %s" % why)
 
+    def test_game_own_list(self):
+        """(raiders, T21) A game's STATE_LIST: Raiders ships the list in its work folder, never upstream's (Ocarina's);
+        a game without the setting keeps upstream's; no list in the work folder ships none"""
+        make_game = load("make_game_under_test", ROOT / "nx2" / "make_game.py")
+        sys.path.insert(0, str(ROOT / "nx2"))
+        try:
+            import game as _game
+        finally:
+            sys.path.remove(str(ROOT / "nx2"))
+        work = self.tmp / "work"
+        work.mkdir()
+        raiders, oot = _game.by_id("raiders"), _game.by_id("oot")
+        self.assertEqual(make_game.state_list_source(raiders, str(work)), str(work / "pipeline_states.bin"))
+        self.assertEqual(make_game.state_list_source(oot, str(work)), str(self.list))
+        self.assertEqual(make_game.state_list_source(argparse.Namespace(STATE_LIST=("root", "a", "b.bin")), str(work)),
+                         os.path.join(make_game.ROOT, "a", "b.bin"))
+        with self.assertRaises(SystemExit):
+            make_game.state_list_source(argparse.Namespace(STATE_LIST=("elsewhere", "x")), str(work))
+        game = self.tmp / "game"
+        game.mkdir()
+        make_game.ship_state_list(str(game), make_game.state_list_source(raiders, str(work)))
+        self.assertEqual(os.listdir(game), [], "a list was shipped with none in the work folder (upstream's, another game's?)")
+        # (a plain list, as nx2/pipeline_states.py --out work/pipeline_states.bin writes it)
+        (work / "pipeline_states.bin").write_bytes(lzma.decompress(self.fake_list(5)))
+        make_game.ship_state_list(str(game), make_game.state_list_source(raiders, str(work)))
+        self.assertEqual(len(self.tool.read(str(game / "hookshot_pipeline_states_shipped.bin"))), 5)
+
 
 if __name__ == "__main__":
     unittest.main()
