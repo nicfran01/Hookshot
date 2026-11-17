@@ -1,5 +1,5 @@
 /* nn::hid: one Pro Controller (FullKey style) on Npad No.1, from every XInput gamepad and the keyboard and mouse at
-   once. Buttons map by position (the Xbox bottom face button is the Switch's bottom one, B).
+   once ((raiders) Handheld style instead in Raiders' handheld profile: npad_style). Buttons map by position (the Xbox bottom face button is the Switch's bottom one, B).
 
    (hookshot) What presses each button, on a gamepad and on the keyboard, is the player's: the Insert menu's Controls
    page (gpu/vk/vk_menu.cpp) changes it, kept in hookshot_options.ini (binds_load). The defaults:
@@ -40,6 +40,7 @@ enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS
 #define STATE_SIZE 0x28
 #define NPAD_NO1 0
 #define STYLE_FULLKEY 1u
+#define STYLE_HANDHELD 2u   /* (raiders) NpadStyleTag 1: the Joy-Cons attached to the console */
 #define ATTR_CONNECTED 1u
 
 typedef DWORD(WINAPI *XInputGetStateFn)(DWORD, XINPUT_STATE *);
@@ -951,10 +952,24 @@ HLE(_ZN2nn3hid13GetNpadStatesEPNS0_17NpadHandheldStateEiRKj) { npad_seen("GetNpa
 HLE(_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyDualStateEiRKj) { npad_seen("GetNpadStates(JoyDual), npad", G32(ARG(2)), c->x[30]); npad_states(c); }
 HLE(_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyLeftStateEiRKj) { npad_seen("GetNpadStates(JoyLeft), npad", G32(ARG(2)), c->x[30]); npad_states(c); }
 HLE(_ZN2nn3hid13GetNpadStatesEPNS0_17NpadJoyRightStateEiRKj) { npad_seen("GetNpadStates(JoyRight), npad", G32(ARG(2)), c->x[30]); npad_states(c); }
+/* (raiders) No.1's style. Raiders keeps two sets of controller settings in its save, ControlOptionHandheld and
+   ControlOptionOther (TV, tabletop, Pro Controller), and takes the handheld set only for a controller whose Npad style
+   is Handheld; the console's operation mode does not enter into it (docs/plans/reports/gyro-settings-mode.md). So in
+   the handheld profile (HOS_HANDHELD=1 or the Insert menu's Profile, host/nn_applet.c) No.1 is Handheld style for
+   Raiders, as the Deck's built-in controls are, and the handheld set's options (gyro aim among them) apply. Docked, and
+   for the other games, No.1 stays FullKey (a Pro Controller). The pad is still No.1: Raiders reads any npad that has a
+   style, and reads its Handheld state just as its FullKey one (GetNpadStates above). */
+static uint32_t npad_style(void) {
+    int hos_handheld_profile(void);
+    const uint32_t style = hos_game_is("raiders") && hos_handheld_profile() ? STYLE_HANDHELD : STYLE_FULLKEY;
+    static int logged;
+    if (!logged) logged = 1, hos_log("hid: npad No.1 is %s style", style == STYLE_HANDHELD ? "Handheld (the handheld profile)" : "FullKey");
+    return style;
+}
 /* GetNpadStyleSet(unsigned int const&) -> BitFlagSet<32, NpadStyleTag> */
 HLE(_ZN2nn3hid15GetNpadStyleSetERKj) {
     npad_seen("GetNpadStyleSet, npad", G32(ARG(0)), c->x[30]);   /* (raiders, T15) */
-    RET(G32(ARG(0)) == NPAD_NO1 ? STYLE_FULLKEY : 0);
+    RET(G32(ARG(0)) == NPAD_NO1 ? npad_style() : 0);   /* (raiders) Handheld in Raiders' handheld profile */
 }
 
 HLE(_ZN2nn3hid14InitializeNpadEv) {}
