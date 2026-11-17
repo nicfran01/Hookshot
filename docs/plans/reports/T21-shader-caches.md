@@ -25,9 +25,12 @@
   - The rule for T24's launcher is below.
 - **Not done, needs you at the Deck:**
   - step 4's 30-60 minutes of your own play, to grow the list;
-  - step 5's Steam *Shader Pre-caching* runs.
-  - Until then, the Steam recommendation is the plan's default: leave the setting alone.
+  - (step 5, Steam's setting, is done: section 4).
   - The steps are in *What is left*.
+- **Steam's setting, measured (section 4):**
+  - Pre-caching on or off, and background processing on or off, make no difference to a first run.
+  - Pre-caching on moves the game's driver cache into Steam's folder for the shortcut.
+  - **Leave it on.** T24's launcher must run `--prepare-shaders` from the shortcut itself.
 
 Claims are **verified** (command, file:line or log line named) unless marked **inferred** or **unknown**. Logs, frame
 logs and screenshots are in `work/runs/<name>/` on the Mac and `~/raiders/work/runs/<name>/` on the Deck. Nothing of
@@ -64,8 +67,8 @@ Added, all `(raiders)`-marked, an upstream candidate (T25):
   - Without them, it comes from the pipeline creation feedback (`VkPipelineCreationFeedback`, core in Vulkan 1.3, which
     the renderer requires: `vk_main.cpp:119,161`). The feedback is chained in front of the caller's `pNext` and changes
     nothing of what is made. Its cache-hit bit is counted as a hit, and an invalid feedback as "not known".
-  - Whether RADV sets the cache-hit bit for its own disk cache, not only for our pipeline cache, is **unknown**. If it
-    does not, some "compiled" lines of a run with a warm Mesa cache are fast loads from it: the logged times tell them apart.
+  - RADV does not set the cache-hit bit for its own disk cache (**inferred** from `t21-steam-c3`, section 4). So in a run
+    with a warm Mesa cache, some "compiled" lines are fast loads from it, and the logged times tell them apart.
   - It counts nothing before play: `play_begun`, set in `play_cache_begin`.
 - **A second `vk: status:` line every 600 frames, with totals since the start:** compiled in play (and the driver's
   time), from the driver's cache, from ours, hits by the feedback, not known, draws left out while not ready, waits.
@@ -148,30 +151,65 @@ The task's target: "a first visit after preparation compiles (almost) nothing".
 - **Met in the hub:** 1 compile after 90 s.
 - **Not met in boot:** 22 compiles, the census gap above.
 
-## 4. Steam's shader pre-caching (step 5): not run yet
+## 4. Steam's shader pre-caching (step 5)
 
-What is known already (**verified** by reading the Deck's files, no setting changed):
-- **The Raiders shortcut** (target `steam_launch.sh`, shortcut id 3757054675) has a Steam shader-cache folder,
-  `~/.local/share/Steam/steamapps/shadercache/3757054675/`, 100 MB, last written 2026-11-12 (T15's Gaming Mode runs).
-- It holds:
-  - a Mesa single-file cache under `mesa_shader_cache_sf/c59f1d2791d62c28ed7a17d4193a881e/` (this driver's UUID);
-  - `fozpipelinesv6/steamapp_pipeline_cache.foz` (10.6 MB);
-  - DXVK, NVIDIA and media folders.
-- **So in Gaming Mode Steam:**
-  - points the game's Mesa cache at that folder, not `~/.cache/mesa_shader_cache` (**inferred** from the folder);
-  - records pipelines through its Fossilize layer for a non-Steam shortcut too (**inferred** from the `.foz` file).
-- **Consequence for T24:** a `--prepare-shaders` run over SSH or from Desktop Mode fills `~/.cache/mesa_shader_cache`,
-  not the folder Gaming Mode uses.
-  - The pipelines it builds are still in our own `mkw_vk_pipelines.bin`, which any launcher reads (**inferred**: RADV's
-    pipeline cache data holds the compiled pipelines).
-  - The launcher should run the preparation from the shortcut itself, so both caches land where the game reads them.
-- `steam_launch.sh` recorded Steam's controller variables only, and its `ENABLE_VK_LAYER_VALVE[A-Z_]*` filter missed
-  lower-case layer names. It now also records `ENABLE_VK_LAYER_VALVE*`, `MESA_*`, `RADV_*`, `FOSSILIZE*` and
-  `STEAM_FOSSILIZE*` (test updated in `tests/test_deck_scripts.py`).
+Three runs from Gaming Mode, with the shortcut started by you:
+- shortcut target `steam_launch.sh`, id 3757054675;
+- launch options `t21-steam --env ~/raiders/work/t21_steam.env --user-from ~/raiders/work/t17_user_seed`: the T17 route,
+  a frame log, and a copy of the seed save;
+- before each run, our caches and Steam's folder for the shortcut were moved aside (cold).
+*Allow background processing of Vulkan shaders* is a global Steam setting under *Settings → Downloads*, shown only while
+pre-caching is on, so there are three combinations, not four.
 
-**Recommendation until measured: leave *Shader Pre-caching* as it is**, and rely on `--prepare-shaders`.
-- For a non-Steam shortcut there is nothing to download.
-- Our caches already take the play cost from 624 compiles to 0-23.
+| | `t21-steam-c1`: pre-caching on, background on | `t21-steam-c2`: on, background off | `t21-steam-c3`: pre-caching off |
+|---|---|---|---|
+| Steam's folder `shadercache/3757054675/` | made again, **17.9 MB** after the run | made again, **18.0 MB** | **not made** |
+| Fossilize | layer on (`ENABLE_VK_LAYER_VALVE_steam_fossilize_1=1`), its dump merged at quit into `fozpipelinesv6/steamapp_pipeline_cache.foz` (10.3 MB) | the same (10.4 MB) | layer not set |
+| Mesa cache | `MESA_SHADER_CACHE_DIR` = Steam's folder, single-file, max 5 GB (3.0 MB written) | the same | not set: Mesa's own `~/.cache/mesa_shader_cache` (353 MB before, from earlier Desktop Mode runs; 119 files written) |
+| Launch to first frame | 8.1 s | 7.7 s | 7.4 s |
+| Pipelines compiled in play (driver time) | 685 (18,329 ms) | 643 (17,058 ms) | 664 (**3,220 ms**) |
+| Programs translated in play | 521 | 520 | 528 |
+| Draws left out / waits | 16,511 / 439 (6,106 ms) | 17,055 / 381 (5,244 ms) | 12,448 / 349 (789 ms) |
+| Frames over 50 ms (run length) | 55 (376 s) | 43 (428 s) | 43 (412 s) |
+| Longest frame (in boot) | 2,507 ms | 2,411 ms | 732 ms |
+
+How to read it:
+- Every figure is **verified**: `steam_env.txt`, `du`, `find`, the 600-frame totals, `frames.csv`. The first frame is
+  the frame log's birth time, against `env.txt`'s.
+- **Background processing changed nothing measurable.**
+  - c1 and c2 had the same environment (verified, `diff`), the same folder size and the same compiles.
+  - No `fossilize_replay` process ran after either run (verified, `pgrep`).
+  - Its use is replaying the recording for a *new* driver, which a run on the current one never needs (**inferred**).
+  - Whether it rebuilds the shortcut's cache after a Mesa update is **unknown**: not run with a real update.
+- **Pre-caching on moves the game's Mesa cache into Steam's folder for the shortcut.** Off, the game uses Mesa's own
+  cache, as Desktop Mode and SSH runs do.
+- c3 was cold for our caches, but not for Mesa: `~/.cache` held earlier Raiders runs' shaders. So its 664 "compiled"
+  took 4.8 ms each on average, against 26-27 ms in c1/c2. This is a cache location effect, not a Steam speed-up.
+- **It also answers section 1's open question (inferred):** RADV does not set the creation feedback's cache-hit bit for
+  its own disk cache. The pipelines it loaded from there were counted as compiled, and only their time tells them apart.
+- **Nothing from Steam's pre-caching reaches the first run** of a non-Steam shortcut. c1 and c2 are `t21-cold` again:
+  624 compiles, 71 frames over 50 ms.
+
+**Decision: leave *Shader Pre-caching* on** (Steam's default, and how this Deck is set), **and leave background
+processing at its default.**
+- Pre-caching is a global setting. Turning it off would take Steam's downloaded caches away from your Steam games and
+  buys nothing here.
+- **The consequence is for T24's launcher:** with pre-caching on, a game started from the shortcut reads its driver
+  cache from `steamapps/shadercache/<shortcut id>/`.
+  - A `--prepare-shaders` run started over SSH or from Desktop Mode fills `~/.cache/mesa_shader_cache` instead.
+  - So the launcher must run the preparation **inside the shortcut**, as the shortcut's own target, so it inherits
+    Steam's `MESA_SHADER_CACHE_DIR`.
+  - Our `mkw_vk_pipelines.bin` holds the prepared pipelines either way (**inferred**: RADV's pipeline cache data holds
+    the compiled pipelines; `t21-prepped` loaded 18 MB of it and compiled 23).
+- `steam_launch.sh` now records Steam's layer, Mesa, RADV and Fossilize variables. It takes `--env <file>` (switch lines
+  too long for launch options) and `--user-from <dir>` (a copy of a save folder, as `run.sh`'s). Tests are in
+  `tests/test_deck_scripts.py`.
+
+After the runs:
+- Steam's original folder for the shortcut (102,076 kB, from T15) is back in place.
+- The three runs' folders are in `~/raiders/work/t21_steamcache/{c1,c2}`. c3 made none.
+- Our prepared caches are back beside the executable.
+- **Pre-caching is still off: turn it back on** in *Settings → Downloads*.
 
 ## 5. Invalidation on a Mesa update (step 6)
 
@@ -274,27 +312,7 @@ prepare at all, and it would compile in play like `t21-cold` without the transla
    - set the caches aside, run `--prepare-shaders` and repeat the cold run;
    - update this report.
 
-**B. Steam's setting (step 5).**
-- *Allow background processing of Vulkan shaders* is a **global** Steam setting, not a per-shortcut one as the task says.
-  - It is under *Settings → Downloads → Shader Pre-Caching*, below *Enable Shader Pre-caching*, and is shown only while
-    that is on (**inferred** from Steam's settings layout).
-  - Neither setting is in `config.vdf`, `registry.vdf` or `localconfig.vdf` (verified by grep), so its state comes from
-    you.
-- Three combinations, not four: pre-caching on with background processing on; on with it off; pre-caching off.
-  - You said on 2026-11-17 that pre-caching is on.
-- **The shortcut** (target `steam_launch.sh`, which runs the standalone build) needs no new target.
-  - Its launch options change once, from `gyro_e` to
-    `t21-steam --env /home/deck/raiders/work/t21_steam.env --user-from /home/deck/raiders/work/t17_user_seed`.
-  - `--env` and `--user-from` are new in `steam_launch.sh`. The file holds the T17 route and a frame log. The run plays
-    from a copy of the seed save, never the real one.
-- **For each combination:**
-  1. Tell me the combination. I set our caches aside, and (with your OK) Steam's folder for the shortcut, and record
-     its size.
-  2. Launch the shortcut from Gaming Mode and leave the controls alone. The route plays itself.
-  3. After about 6 minutes, quit from Steam.
-  - I then move the run folder to its combination's name.
-
-Changing Steam's settings is yours to do. I will not edit Steam's files.
+**B. Steam's setting (step 5):** done (section 4). Turn *Shader Pre-caching* back on.
 
 ## State left behind
 
