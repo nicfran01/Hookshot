@@ -11,7 +11,8 @@
     cause (**unknown**: T22).
 - **The longest frame** falls from 2,453 ms cold to 351-849 ms. It is always in boot.
 - **The Raiders state list** (`~/raiders/work/pipeline_states.bin`):
-  - 8,639 pipelines of 2,028 programs, merged from earlier play on the Deck and this session's runs;
+  - **8,878 pipelines of 2,029 programs**: earlier play on the Deck, this session's runs, and your play session, which
+    ended after 161 s in a GPU hang loading a level (section 3a);
   - it stays in `work/`, never in git;
   - `make_game.py` now ships it for Raiders instead of upstream's Ocarina list (a fix, below).
 - **Preparation with that list takes 165 s** on the Deck (78 s programs, 67 s predicted pipelines, 20 s precompile),
@@ -23,10 +24,8 @@
   - the pipeline cache is dropped, and so are the driver's disk cache and Steam's per-shortcut folder for the old UUID;
   - the translations are kept.
   - The rule for T24's launcher is below.
-- **Not done, needs you at the Deck:**
-  - step 4's 30-60 minutes of your own play, to grow the list;
-  - (step 5, Steam's setting, is done: section 4).
-  - The steps are in *What is left*.
+- **Step 4's play was cut short:** 161 s, not 30-60 minutes. The game hung the GPU loading into a level. That hang
+  is outside T21: its own session, "GPU hang loading into a level". The level load's pipelines are in the list now.
 - **Steam's setting, measured (section 4):**
   - Pre-caching on or off, and background processing on or off, make no difference to a first run.
   - Pre-caching on moves the game's driver cache into Steam's folder for the shortcut.
@@ -150,6 +149,46 @@ The 50 records not read of 8,639 were left out by `state_list_read`'s sanity che
 The task's target: "a first visit after preparation compiles (almost) nothing".
 - **Met in the hub:** 1 compile after 90 s.
 - **Not met in boot:** 22 compiles, the census gap above.
+
+### 3a. Your play session, and a second preparation
+
+**The play** (`t21-play-crash1`, Gaming Mode, the shortcut with `t21-play RX_VK_FRAME_LOG=frames.csv`, your own save):
+- It was run on the build then on the Deck: this branch at `9e888dd` plus the gyro fix (`task/gyro-settings-mode`
+  `0f9c737`), with the prepared caches of `t21-prepped`.
+- **It ended at 161 s in a GPU hang loading into a level** (verified, `kernel.txt` in the run's folder):
+  - at 18:32:55, `ring gfx_0.0.0 timeout … Process hookshot … thread sead::MainThread`, then a ring reset;
+  - a second timeout at 18:33:01 (thread `mkw_vk order`), and the game died.
+  - In the 5 s before it: `21 sync waits (4161 ms)`, 3.9 fps.
+  - The devcoredump had expired before it could be read, and `RX_VK_HANG_DUMP` is Windows-only. So which program hung is
+    **unknown**.
+  - That hang is not in T21's scope (T23's area). It has its own session.
+- **Its compiles** (600-frame totals, verified):
+  - boot and hub: 619 "compiled", but in 481 ms in all (under 1 ms each). Those were loads from Steam's per-shortcut
+    Mesa cache, which the creation feedback does not mark as hits (section 4);
+  - the level load: about 200 more after the last status line, at about 20 ms each. Those are real first-visit compiles.
+- **Its list:** the build folder's list grew from 1,286,748 to 1,505,340 bytes. Merged with every list of this session
+  (`nx2/pipeline_states.py --out ~/raiders/work/pipeline_states.bin`): **8,878 pipelines of 2,029 programs**, 239 more
+  than before. That matches the level's new pipelines (**inferred**).
+
+**The second preparation** (`t21-prepare2`, clean caches, empty Mesa folder, exit 0, 773,020 kB peak):
+
+| Part | Log line | Time |
+|---|---|---|
+| State list | `8828 pipelines (8828 shipped), 2013 programs (… 40 with stages not in the seed) … 8673 noted` | 0.4 s |
+| Programs | `prepared 21648 shader programs (38102 new, 21 failed …)` | 82.1 s |
+| Predicted pipelines | `predicted 7931 pipelines from 6972 notes …: 7931 made` | 60.6 s |
+| Precompile | `3060 programs, 6972 graphics and 3015 compute pipelines` | 19.0 s |
+| **In all** | | **≈ 162 s** |
+
+**The cold run after it** (`t21-prepped2`, the hub route, the seed save, its Mesa folder):
+- **23 pipelines compiled in play (497 ms)**, 22 of them in boot. 0 in the hub after 90 s. The same as `t21-prepped`.
+- Its frame rate is **not comparable**: 7,260 frames in 337 s (21.5 fps), so 2,913 frames over 50 ms.
+  - Nothing else ran (verified: no other run, no other game).
+  - The Deck was in Gaming Mode then (Steam, gamescope and mangoapp running), and earlier SSH runs were made from Desktop
+    Mode (**inferred** cause).
+- **Whether the level's first visit is now free of compiles is unknown.** No route reaches a level, and the level hangs
+  the GPU until the other session finds why. It is a check for after that fix: load the level from the shortcut and
+  grep the compile line.
 
 ## 4. Steam's shader pre-caching (step 5)
 
@@ -278,8 +317,8 @@ prepare at all, and it would compile in play like `t21-cold` without the transla
 2. **`make_game.py` changed** so Raiders ships its own list (section 3). The task assumed it already did.
 3. **The instrumentation also counts pipelines made without the play caches** (section 1). Without it, a development
    build counts nothing.
-4. **Steps 4 (your play) and 5 (Steam) are not done.** Both need you at the Deck (*What is left*). The state list was
-   made from the earlier play already on the Deck and this session's runs.
+4. **Step 4's play lasted 161 s, not 30-60 minutes.** It ended in a GPU hang loading a level (section 3a), and you
+   stopped there. The list is built from it, the earlier play on the Deck and this session's runs.
 5. **The "one area change" of step 2** was not scripted: no input script leaves the hub (all of
    `games/raiders/scripts/` stays in the title and hub). The hub entry from the title is the one place change measured.
    Your play session is where other areas come in.
@@ -302,17 +341,11 @@ prepare at all, and it would compile in play like `t21-cold` without the transla
 | `.venv/bin/python -I -B tests/run_all.py` (Mac, `HOOKSHOT_VULKAN_HEADERS`/`HOOKSHOT_SPIRV_HEADERS=/opt/homebrew/include`) | **335 passed, 9 failed, 9 skipped** in 721 s; the 9 failures are exactly `mac-test-baseline.md`'s 9 (8 FAIL and the `test_program_cache_reader` TIMEOUT) |
 | `.venv/bin/python -I -B tests/test_status_line.py --cxx clang++`, `test_pipeline_states.py`, `test_pipeline_cache_save.py`, `test_pipeline_notes_open.py` | all pass |
 
-## What is left (needs you at the Deck)
+## What is left
 
-**A. Your play, 30-60 minutes (step 4).**
-1. Desktop Mode or Gaming Mode, as you like. Gaming Mode's shortcut records the same list.
-2. Play across every area you can reach, from your own save. State recording is on by default.
-3. Tell me when you are done. I will then:
-   - merge `~/raiders/work/sa/build/hookshot_pipeline_states.bin` into `~/raiders/work/pipeline_states.bin`;
-   - set the caches aside, run `--prepare-shaders` and repeat the cold run;
-   - update this report.
-
-**B. Steam's setting (step 5):** done (section 4). Turn *Shader Pre-caching* back on.
+- **A longer play session** across the areas, once the level hang is fixed. The list grows only where you have been.
+  Merge as in section 3a, prepare again, and check a level's first visit with the compile line.
+- **Extending the census** to the archives it misses (T12's deferred item): the 22 boot compiles left after preparation.
 
 ## State left behind
 
@@ -320,21 +353,29 @@ prepare at all, and it would compile in play like `t21-cold` without the transla
   - Changed: `gpu/vk/vk_draw.cpp`, `gpu/vk/vk_draw.h`, `gpu/vk/vk_replay.cpp`, `nx2/make_game.py`,
     `games/raiders/game.py`, `scripts/deck/steam_launch.sh`, three tests, and this report.
   - Not pushed.
-- **The build folder `~/raiders/work/sa/build/`** has the prepared set: programs, notes, our pipeline cache, the
-  shipped list, and `cache-warm`'s additions.
+- **The build folder `~/raiders/work/sa/build/`** has the second preparation's set (section 3a): programs, notes,
+  our pipeline cache, the shipped list (8,878 pipelines), and `t21-prepped2`'s additions. Its binary is the one the
+  gyro session built (this branch plus the gyro fix).
 - **Set aside under `~/raiders/work/t21_caches/`:**
   - `before/`: the caches as they were at the start of T21, including the 2.8 GB program cache and the 10,010-record
     play list;
   - `cold-uncounted/`: a first cold run made before the counter covered development builds;
   - `warm/`: the cold and warm runs' caches;
-  - `resume/`: the interruption test.
+  - `resume/`: the interruption test;
+  - `prepared/` → back in place after the Steam runs, then `after-play/`: the set your play ran on;
+  - `steam-c1`, `steam-c2`, `steam-c3`: the Steam runs' caches.
+  - Steam's runs' own shader folders are in `~/raiders/work/t21_steamcache/{c1,c2}`. Steam's original folder for the
+    shortcut is back in place.
   - All are game-derived and stay on the Deck. `before/` is the one to keep if you want the old state back. The others
     are safe to delete.
-- **Mesa folders** `~/raiders/work/t21_mesa/{cold,cold-uncounted,prep,resume}`: safe to delete.
+- **Mesa folders** `~/raiders/work/t21_mesa/{cold,cold-uncounted,prep,resume,prep2}`: safe to delete.
+- **The merged list before your play** is `~/raiders/work/t21_pipeline_states_before_play.bin`.
 - **Your save.** The acceptance run, written without `--user-from`, played from the real save folder, and the game
   rewrote `save.dat` at 16:19. It is now md5 `5ea39bb3…` (5,554 B). A copy is in
   `~/raiders/work/t21_save_after_cache_warm/`.
   - Its md5 before the run was not recorded (**unknown**). It is not `d9dfb4bb…` (the T17 seed, still in
     `t17_user_seed`), `73ef847d…` (`t17_check1_save`) or `1180f22a…` (`t16_save1`).
   - The run only walked the hub loop, so the progress lost is at most what the game autosaves there (**inferred**).
-  - Nothing was restored: that is your call.
+  - Nothing was restored: you chose to keep it.
+  - Your play session saved progress: the save is now `b9029565…`. The copy from before the play (`5ea39bb3…`) is in
+    `~/raiders/work/t21_save_before_play/`.
