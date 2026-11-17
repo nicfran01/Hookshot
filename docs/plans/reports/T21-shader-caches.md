@@ -274,17 +274,27 @@ prepare at all, and it would compile in play like `t21-cold` without the transla
    - set the caches aside, run `--prepare-shaders` and repeat the cold run;
    - update this report.
 
-**B. Steam's setting (step 5).** For each of the four combinations:
-- *Settings → Downloads → Shader Pre-caching* on or off;
-- the shortcut's *Properties → … allow background processing of Vulkan shaders* on or off, where Steam shows it.
+**B. Steam's setting (step 5).**
+- *Allow background processing of Vulkan shaders* is a **global** Steam setting, not a per-shortcut one as the task says.
+  - It is under *Settings → Downloads → Shader Pre-Caching*, below *Enable Shader Pre-caching*, and is shown only while
+    that is on (**inferred** from Steam's settings layout).
+  - Neither setting is in `config.vdf`, `registry.vdf` or `localconfig.vdf` (verified by grep), so its state comes from
+    you.
+- Three combinations, not four: pre-caching on with background processing on; on with it off; pre-caching off.
+  - You said on 2026-11-17 that pre-caching is on.
+- **The shortcut** (target `steam_launch.sh`, which runs the standalone build) needs no new target.
+  - Its launch options change once, from `gyro_e` to
+    `t21-steam --env /home/deck/raiders/work/t21_steam.env --user-from /home/deck/raiders/work/t17_user_seed`.
+  - `--env` and `--user-from` are new in `steam_launch.sh`. The file holds the T17 route and a frame log. The run plays
+    from a copy of the seed save, never the real one.
+- **For each combination:**
+  1. Tell me the combination. I set our caches aside, and (with your OK) Steam's folder for the shortcut, and record
+     its size.
+  2. Launch the shortcut from Gaming Mode and leave the controls alone. The route plays itself.
+  3. After about 6 minutes, quit from Steam.
+  - I then move the run folder to its combination's name.
 
-For each one:
-1. Tell me the combination. I will set our caches aside and record the size of Steam's folder 3757054675.
-2. Launch the Raiders shortcut from Gaming Mode with the launch options I give you (a run name, the T17 route, a frame
-   log path).
-3. Let it run about 6 minutes, then quit from Steam.
-
-Changing Steam's settings is yours to do. I will not edit `config.vdf`.
+Changing Steam's settings is yours to do. I will not edit Steam's files.
 
 ## State left behind
 
