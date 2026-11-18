@@ -20,7 +20,9 @@ ZS_DICTIONARY = None                 # (T05: no Pack/ZsDic.pack.zs. A record: th
 DATA_DIR = "raiders-recomp"          # (T16: ~/.local/share/raiders-recomp)
 EXE = "hookshot"                     # (upstream's name until M8, T24)
 LIFT_PATCHES = "games.raiders.patches"   # (T06: its hooks do nothing until a patch is needed)
-SKIP_PROGRAMS = ()                   # (T07: no default RX_VK_SKIP_PROG for this game)
+# (RX_VK_SKIP_PROG's default, gpu/vk/raiders_skip.h, which the renderer reads: the draw that hangs the Deck's GPU while a
+# level loads, docs/plans/reports/gpu-hang-level-load.md. RX_VK_SKIP_PROG set replaces it; =- leaves out nothing)
+SKIP_PROGRAMS = ("cffdbb02c4dfbd39",)
 VISUAL_WORKAROUNDS = None            # (T07: off)
 PERF_FILES = ("hot_funcs.txt", "hot_order.txt", "raiders_pieces.prof")   # (T22: looked for in work/, all optional)
 # (T21) The shipped pipeline state list: merged from the user's own play (nx2/pipeline_states.py --out work/pipeline_states.bin
