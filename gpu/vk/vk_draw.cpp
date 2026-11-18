@@ -7773,7 +7773,21 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                                 (force_stub >= 2 || !gameplay_network(cp->key))));
     if ((!cp || cp->failed || slow_network) && upscale_stub(cmd, s, compute_code_key(s))) return void(st_dispatches++);
     if (slow_network) SKIP_HERE();   // (an earlier pass of the network: the stub is its last pass)
-    if (!cp || !cp->ready.load(std::memory_order_acquire) || cp->failed) SKIP_HERE();
+    if (!cp || !cp->ready.load(std::memory_order_acquire) || cp->failed) {
+        {   // ((raiders) which compute programs' dispatches this leaves out: one with no program, at once; one not ready, once it has
+            // been left out 600 times (stuck, not compiling). A Raiders level left one out every frame, with black patches seen)
+            static std::mutex mu;
+            static std::unordered_map<uint64_t, int64_t> left;
+            const uint64_t code = compute_code_key(s);
+            std::lock_guard lk(mu);
+            const int64_t n = left.size() < 4096 ? ++left[code] : 0;
+            if (n == (cp && !cp->failed ? 600 : 1))
+                logf("vk: dispatches of compute code %016llx left out: %s (%lld so far); grid %ux%ux%u", (unsigned long long)code,
+                     !cp ? "no program for it" : cp->failed ? "its program failed" : "its program is not ready", (long long)n,
+                     s.grid[0], s.grid[1], s.grid[2]);
+        }
+        SKIP_HERE();
+    }
     {   // (hookshot, RX_VK_SKIP_PROG=<key prefix,...>: those programs' dispatches left out, for diagnosis)
         static const char* skip = getenv("RX_VK_SKIP_PROG");
         if (skip) {
