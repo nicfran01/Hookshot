@@ -4,7 +4,8 @@ The functions are cut out of host/nn_hid.c by text and compiled with a fake HLE 
 pointers here) and a fake log. Checked:
 - npad_seen logs each (call, value) once, and stays quiet once its table is full;
 - the set-up HLEs log what the game asked for (styles, ids, hold type) and still change nothing;
-- GetNpadStyleSet still answers FullKey on No.1 and nothing elsewhere;
+- GetNpadStyleSet answers FullKey on No.1 and nothing elsewhere, except Handheld on No.1 in Raiders' handheld profile
+  (npad_style; the other games keep FullKey there), and says which once;
 - GetGyroscopeZeroDriftMode starts at Standard (1), reads back what SetGyroscopeZeroDriftMode set, per handle, and
   ignores a mode past Tight (2);
 - the Jcms and Nmouse calls answer "none": no handle state, no mouse, no type.
@@ -65,6 +66,9 @@ static void hos_log(const char *fmt, ...) {
     if (nlogged < 64) vsnprintf(logged[nlogged++], sizeof logged[0], fmt, a);
     va_end(a);
 }
+static int fake_raiders = 1, fake_handheld;
+static int hos_game_is(const char *id) { return !strcmp(id, fake_raiders ? "raiders" : "oot"); }
+int hos_handheld_profile(void) { return fake_handheld; }
 static int failures;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); failures++; } } while (0)
 """
@@ -95,16 +99,37 @@ int main(void) {
     imp__ZN2nn3hid18SetNpadJoyHoldTypeENS0_15NpadJoyHoldTypeE(c);
     CHECK(count_logged("SetNpadJoyHoldType 0x1 ") == 1);
 
-    /* GetNpadStyleSet: FullKey on No.1 only, as before; each id asked for logged once */
+    /* GetNpadStyleSet: docked, FullKey on No.1 only, as before; each id asked for logged once */
     id = 0, c->x[0] = (uint64_t)(uintptr_t)&id;
     imp__ZN2nn3hid15GetNpadStyleSetERKj(c);
     CHECK(c->x[0] == 1);
+    CHECK(count_logged("npad No.1 is FullKey style") == 1);
     id = 0x20, c->x[0] = (uint64_t)(uintptr_t)&id;
     imp__ZN2nn3hid15GetNpadStyleSetERKj(c);
     CHECK(c->x[0] == 0);
     c->x[0] = (uint64_t)(uintptr_t)&id;
     imp__ZN2nn3hid15GetNpadStyleSetERKj(c);
     CHECK(count_logged("GetNpadStyleSet, npad 0x20 ") == 1);
+    /* (raiders) the handheld profile: Handheld on No.1 (bit 1, and not FullKey with it: the game takes FullKey first),
+       still nothing on 0x20 or any other id; the other games keep FullKey */
+    fake_handheld = 1;
+    id = 0, c->x[0] = (uint64_t)(uintptr_t)&id;
+    imp__ZN2nn3hid15GetNpadStyleSetERKj(c);
+    CHECK(c->x[0] == 2);
+    for (uint32_t other_id = 1; other_id <= 0x20; other_id++) {
+        id = other_id, c->x[0] = (uint64_t)(uintptr_t)&id;
+        imp__ZN2nn3hid15GetNpadStyleSetERKj(c);
+        CHECK(c->x[0] == 0);
+    }
+    fake_raiders = 0;
+    id = 0, c->x[0] = (uint64_t)(uintptr_t)&id;
+    imp__ZN2nn3hid15GetNpadStyleSetERKj(c);
+    CHECK(c->x[0] == 1);
+    fake_raiders = 1, fake_handheld = 0;
+    id = 0, c->x[0] = (uint64_t)(uintptr_t)&id;
+    imp__ZN2nn3hid15GetNpadStyleSetERKj(c);
+    CHECK(c->x[0] == 1);
+    CHECK(count_logged("npad No.1 is") == 1);
 
     /* a full table stays quiet */
     for (uint32_t v = 0; v < 100; v++) npad_seen("fill", v, 0);
@@ -152,7 +177,7 @@ int main(void) {
     imp__ZN2nn3hid14FinalizeNmouseEv(c);
 
     if (failures) return 1;
-    puts("PASS: npad set-up logged once per value; zero-drift mode kept per handle; no Joy-Con 2 mouse");
+    puts("PASS: npad set-up logged once per value; Handheld on No.1 in Raiders' handheld profile only; zero-drift mode kept per handle; no Joy-Con 2 mouse");
     return 0;
 }
 """
@@ -185,14 +210,15 @@ def main():
         if hid.count("HLE(" + name + ")") != 1:
             raise SystemExit("FAIL: host/nn_hid.c must define HLE(%s) once" % name)
     defines = ""
-    for name in ("NPAD_NO1", "STYLE_FULLKEY"):
+    for name in ("NPAD_NO1", "STYLE_FULLKEY", "STYLE_HANDHELD"):
         found = re.findall(r"^#define " + name + r"\s+[^\n]+", hid, re.M)
         assert len(found) == 1, name
         defines += found[0] + "\n"
     drift = re.search(r"^static volatile LONG zero_drift_mode\[16\] = \{[^}]*\};", hid, re.M)
     if not drift:
         raise SystemExit("FAIL: no zero_drift_mode table in host/nn_hid.c")
-    source = "\n".join([PRELUDE, defines, block(hid, "static void npad_seen("), drift.group(0)] +
+    source = "\n".join([PRELUDE, defines, block(hid, "static void npad_seen("), block(hid, "static uint32_t npad_style("),
+                       drift.group(0)] +
                        [hle(hid, name) for name in NAMES] + [MAIN])
     flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
 
