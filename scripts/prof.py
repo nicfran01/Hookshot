@@ -34,6 +34,12 @@ VK_MODS = ("hookshot_vk.dll", "hookshot_vk.so")
 RUN_MODS = GAME_MODS + VK_MODS
 
 
+def elf_name(demangled):
+    """A demangled name without its parameter list. (raiders, T22) Cut at the first "(" before, every function in an
+    anonymous namespace was "mkwvk::": "(anonymous namespace)" is kept, as "{anon}" """
+    return demangled.replace("(anonymous namespace)", "{anon}").split("(")[0]
+
+
 def load_elf(path):
     """An ELF's function symbols by their offset in the file's address space, which is the offset from the load address
     that a sample of a position-independent executable or a shared object gives (binutils' nm, demangled)"""
@@ -43,7 +49,7 @@ def load_elf(path):
     for line in out.splitlines():
         parts = line.split(" ", 2)
         if len(parts) == 3 and parts[1] in ("t", "T", "w", "W") and len(parts[0]) >= 8:
-            syms.append((int(parts[0], 16), parts[2].split("(")[0]))
+            syms.append((int(parts[0], 16), elf_name(parts[2])))
     syms.sort()
     return [a for a, _ in syms], [n for _, n in syms]
 

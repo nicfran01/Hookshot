@@ -102,6 +102,12 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--cc", default="cc")
     a = p.parse_args()
+    sys.path.insert(0, str(SCRIPTS))
+    import prof
+    # (raiders, T22) an anonymous namespace's functions keep their names (they were all "mkwvk::")
+    check(prof.elf_name("mkwvk::(anonymous namespace)::draw_one(int, char const*)") == "mkwvk::{anon}::draw_one",
+          "prof.elf_name: " + prof.elf_name("mkwvk::(anonymous namespace)::draw_one(int, char const*)"))
+    check(prof.elf_name("mkwvk::texture_get(unsigned long)") == "mkwvk::texture_get", "prof.elf_name: plain")
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         windows_map(tmp)

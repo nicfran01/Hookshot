@@ -47,6 +47,9 @@ if [ "${1:-}" = --inside ]; then
             {
                 timed "$PY" -I nx2/make_game.py --check --exefs "$OOT_DUMP/exefs" &&
                 timed "$PY" -I -u nx2/lift.py --standalone --write &&
+                # (raiders, T22) with a hot list, code_hot.c in pieces that compile side by side, as make_game.py does
+                { [ -z "${A64_HOT_CHUNK:-}" ] || [ ! -f "$OOT_WORK/sa/gen/code_hot.c" ] ||
+                  timed "$PY" -I nx2/split_hot.py "$OOT_WORK/sa/gen"; } &&
                 timed "$PY" -I nx2/build.py --standalone --jobs "$JOBS"
             } 2>&1 | tee "$OOT_WORK/build.log"
             out=$OOT_WORK/sa/build/hookshot ;;

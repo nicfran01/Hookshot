@@ -35,7 +35,9 @@ class DeckScriptTests(unittest.TestCase):
         build = (DECK / "build.sh").read_text(encoding="utf-8")
         lift = build[build.index("        lift)\n"):build.index("        full)\n")]
         self.assertIn("timed() { /usr/bin/time -v \"$@\"; }", lift)
-        steps = [l.strip() for l in lift.splitlines() if l.strip().startswith("timed \"$PY\"")]
+        # ((raiders, T22) the hot list's split_hot step is timed too, but only runs with A64_HOT_CHUNK: checked in
+        # test_the_build_takes_only_known_switches)
+        steps = [l.strip() for l in lift.splitlines() if l.strip().startswith("timed \"$PY\"") and "split_hot" not in l]
         self.assertEqual(len(steps), 3, steps)
         for want, line in zip(("nx2/make_game.py --check", "nx2/lift.py --standalone --write", "nx2/build.py --standalone"), steps):
             self.assertIn(want, line)
@@ -53,6 +55,10 @@ class DeckScriptTests(unittest.TestCase):
         self.assertIn('for kv in "${@:3}"; do export "$kv"; done', build)
         for name in ("A64_HOT_FUNCS", "A64_HOT_CHUNK", "RX_PGO"):
             self.assertIn(name, build[build.index("BUILD_VARS="):build.index("\n", build.index("BUILD_VARS="))])
+        lift = build[build.index("        lift)\n"):build.index("        full)\n")]
+        split = lift.index("nx2/split_hot.py")   # (a hot list's code_hot.c in pieces, between the lift and the build)
+        self.assertLess(lift.index("nx2/lift.py"), split)
+        self.assertLess(split, lift.index("nx2/build.py"))
         env = dict(os.environ, DECK_HOST="nobody@invalid.invalid")
         for argv in (["HOME=/tmp"], ["RX_PGO=$(id)"], ["A64_HOT_FUNCS=a;b"], ["--bogus"]):
             r = subprocess.run([bash, str(DECK / "build.sh")] + argv, capture_output=True, text=True, env=env, timeout=30)
