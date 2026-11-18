@@ -11,8 +11,8 @@
     cause (**unknown**: T22).
 - **The longest frame** falls from 2,453 ms cold to 351-849 ms. It is always in boot.
 - **The Raiders state list** (`~/raiders/work/pipeline_states.bin`):
-  - **8,878 pipelines of 2,029 programs**: earlier play on the Deck, this session's runs, and your play session, which
-    ended after 161 s in a GPU hang loading a level (section 3a);
+  - **10,908 pipelines of 2,287 programs**: earlier play on the Deck, this session's runs, and your two play sessions
+    (161 s ending in a GPU hang, then 25 minutes across levels: sections 3a and 3b);
   - it stays in `work/`, never in git;
   - `make_game.py` now ships it for Raiders instead of upstream's Ocarina list (a fix, below).
 - **Preparation with that list takes 165 s** on the Deck (78 s programs, 67 s predicted pipelines, 20 s precompile),
@@ -24,8 +24,14 @@
   - the pipeline cache is dropped, and so are the driver's disk cache and Steam's per-shortcut folder for the old UUID;
   - the translations are kept.
   - The rule for T24's launcher is below.
-- **Step 4's play was cut short:** 161 s, not 30-60 minutes. The game hung the GPU loading into a level. That hang
-  is outside T21: its own session, "GPU hang loading into a level". The level load's pipelines are in the list now.
+- **Your play, 25 minutes** (section 3b), on a build with the level hang worked around:
+  - **804 real compiles in play, about 32 a minute**, in bursts at each new level and area (36 ms each on average,
+    29 s of driver time). These are first visits. The list now holds them.
+  - **The late lag (8-10 fps) was not shaders.** Descriptor work rose to 90-120 ms a frame after the texture cache passed
+    its 2,560 MB budget, and textures the GPU drew were evicted and re-made from the game's memory (the black patches,
+    **inferred**). That is memory and CPU work (T20/T22), outside T21.
+- **For T24:** a new shipped list on an already prepared install is not read until `RX_VK_PREPARE_AGAIN=1` (or a
+  removed `hookshot_prepared.bin`). With it, adding your play took 20 s.
 - **Steam's setting, measured (section 4):**
   - Pre-caching on or off, and background processing on or off, make no difference to a first run.
   - Pre-caching on moves the game's driver cache into Steam's folder for the shortcut.
@@ -179,6 +185,56 @@ The task's target: "a first visit after preparation compiles (almost) nothing".
 | Predicted pipelines | `predicted 7931 pipelines from 6972 notes …: 7931 made` | 60.6 s |
 | Precompile | `3060 programs, 6972 graphics and 3015 compute pipelines` | 19.0 s |
 | **In all** | | **≈ 162 s** |
+
+### 3b. Your second play session (25 minutes)
+
+`t21-play`, Gaming Mode, your own save, 19:41:51-20:06:52, 34,863 frames in 1,493 s.
+- **The build:** this branch `d0ab45c` + the gyro fix + `task/gpu-hang-level-load`, which leaves out program
+  `cffdbb02c4dfbd39`'s draws (from 115 s on: "left out by default: it hangs the GPU").
+- **No GPU reset and no out-of-memory kill** (verified, `journalctl`). The game ended normally.
+
+**Compiles** (verified, the 1,701 compile lines):
+- 804 took 5 ms or more: **real compiles**, 29.2 s of driver time, mean 36.3 ms, 159 over 50 ms. That is about 32 a
+  minute over the run.
+- They come in bursts at each new level and area. For example 236 between 115 s and 130 s, and 54-93 per 600 frames
+  between 147 s and 260 s.
+- The other 897 took under 5 ms: loads from Steam's per-shortcut Mesa cache, which the feedback does not mark as hits
+  (section 4).
+- 9 programs were translated in play.
+
+**The list:** the build folder's list held 6,907 pipelines of 1,481 programs. Merged:
+**10,908 pipelines of 2,287 programs** (`~/raiders/work/pipeline_states.bin`, 5.76 MB), 2,030 more than before.
+
+**Re-preparation on the existing caches** (`t21-prepare3`, `RX_VK_PREPARE_AGAIN=1`, the new list shipped):
+
+| Part | Log line | Time |
+|---|---|---|
+| State list | `17615 pipelines (10852 shipped), 2271 programs (0 translated now …) … 17300 noted` (the shipped list and the folder's own) | 0.6 s |
+| Programs | `prepared 21648 shader programs (0 new …)` | 6.8 s |
+| Predicted pipelines | `predicted 1831 pipelines from 8860 notes …` | 10.7 s |
+| Precompile | `236 programs, 8860 graphics and 198 compute pipelines` | 2.4 s |
+| **In all** | | **≈ 20 s** (684,772 kB peak) |
+
+**A finding for T24** (verified by reading `prepare_run`, `vk_draw.cpp`):
+- When the translator and the census are unchanged (`PrepareWhy::None`), `prepare_run` returns before
+  `state_list_prepare`, so a new shipped list is not read.
+- A release that ships a bigger list must therefore run `--prepare-shaders` with `RX_VK_PREPARE_AGAIN=1` (or remove
+  `hookshot_prepared.bin`). It then costs about 20 s on a prepared install, against 162 s from nothing.
+
+**The lag and the black patches** (verified figures; the cause is **inferred**; outside T21's scope):
+
+| Time | Event (log line) |
+|---|---|
+| 873 s | the texture cache passes its budget: `textures 2904 MB (budget 2560 MB), 2579 textures` |
+| 940 s on | textures the GPU drew are evicted and made again from the game's memory: `evicted, made again … uploaded from the game's memory` (23 lines, "300 so far" at the end) |
+| ~1,062 s on | every frame over 50 ms (8-10 fps). `a frame's replay time`: draw 98.5 ms, descriptors 92.9 ms (2.7 ms at the start, 12-24 ms in levels before). GPU waits stay small (25-76 ms per 5 s) |
+
+- So the frame is CPU-bound in descriptor work once textures churn (**inferred**: each texture gone forces descriptor
+  sets to be made again).
+- The black patches on the ground are likely GPU-drawn textures, such as ink, made again from the game's memory
+  (**inferred**). Whether the left-out program `cffdbb02c4dfbd39` draws them is **unknown**.
+- T20 measured the hub at 1.07 GB of textures. This level needs more than the 2.56 GB budget. That is for T20/T22
+  (memory budget, CPU time), not T21.
 
 **The cold run after it** (`t21-prepped2`, the hub route, the seed save, its Mesa folder):
 - **23 pipelines compiled in play (497 ms)**, 22 of them in boot. 0 in the hub after 90 s. The same as `t21-prepped`.
@@ -343,8 +399,9 @@ prepare at all, and it would compile in play like `t21-cold` without the transla
 
 ## What is left
 
-- **A longer play session** across the areas, once the level hang is fixed. The list grows only where you have been.
-  Merge as in section 3a, prepare again, and check a level's first visit with the compile line.
+- **A level's first visit after preparation** is still unmeasured: every level you reached was being met for the first
+  time. Load a level you have played, from the shortcut, after `t21-prepare3`, and grep the compile line. The prepared
+  set is in place on the Deck.
 - **Extending the census** to the archives it misses (T12's deferred item): the 22 boot compiles left after preparation.
 
 ## State left behind
@@ -353,7 +410,8 @@ prepare at all, and it would compile in play like `t21-cold` without the transla
   - Changed: `gpu/vk/vk_draw.cpp`, `gpu/vk/vk_draw.h`, `gpu/vk/vk_replay.cpp`, `nx2/make_game.py`,
     `games/raiders/game.py`, `scripts/deck/steam_launch.sh`, three tests, and this report.
   - Not pushed.
-- **The build folder `~/raiders/work/sa/build/`** has the second preparation's set (section 3a): programs, notes,
+- **The build folder `~/raiders/work/sa/build/`** has the third preparation's set (section 3b, the 10,908-pipeline list
+  shipped), on top of the second's (section 3a): programs, notes,
   our pipeline cache, the shipped list (8,878 pipelines), and `t21-prepped2`'s additions. Its binary is the one the
   gyro session built (this branch plus the gyro fix).
 - **Set aside under `~/raiders/work/t21_caches/`:**
@@ -369,7 +427,8 @@ prepare at all, and it would compile in play like `t21-cold` without the transla
   - All are game-derived and stay on the Deck. `before/` is the one to keep if you want the old state back. The others
     are safe to delete.
 - **Mesa folders** `~/raiders/work/t21_mesa/{cold,cold-uncounted,prep,resume,prep2}`: safe to delete.
-- **The merged list before your play** is `~/raiders/work/t21_pipeline_states_before_play.bin`.
+- **The merged lists before your plays** are `~/raiders/work/t21_pipeline_states_before_play.bin` and
+  `t21_pipeline_states_before_play2.bin`.
 - **Your save.** The acceptance run, written without `--user-from`, played from the real save folder, and the game
   rewrote `save.dat` at 16:19. It is now md5 `5ea39bb3…` (5,554 B). A copy is in
   `~/raiders/work/t21_save_after_cache_warm/`.
@@ -377,5 +436,5 @@ prepare at all, and it would compile in play like `t21-cold` without the transla
     `t17_user_seed`), `73ef847d…` (`t17_check1_save`) or `1180f22a…` (`t16_save1`).
   - The run only walked the hub loop, so the progress lost is at most what the game autosaves there (**inferred**).
   - Nothing was restored: you chose to keep it.
-  - Your play session saved progress: the save is now `b9029565…`. The copy from before the play (`5ea39bb3…`) is in
-    `~/raiders/work/t21_save_before_play/`.
+  - Your play sessions saved progress: the save is now `6030255b…`. The copies from before them are in
+    `~/raiders/work/t21_save_before_play/` (`5ea39bb3…`) and `t21_save_before_play2/` (`b9029565…`).
