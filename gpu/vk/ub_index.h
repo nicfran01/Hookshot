@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <unordered_map>
 #include <vector>
@@ -185,6 +186,105 @@ private:
         while (it != lo) {
             --it;
             if (!fn(*it, ranges_[(size_t)(*it - base_)])) return;
+        }
+    }
+};
+
+/// The bytes all the updates in flight leave, newest over oldest: for each byte the newest update's value and its sequence
+/// number. A lookup over the whole list (positions [0, size), the serial replay's every lookup) costs its range's bytes,
+/// however many updates are in flight or how they pile up on it. The index above walks every update on a range's bytes:
+/// in a Raiders level thousands of small updates landed in the same uniform buffers, each overlay still read them all
+/// (lag-ab, docs/plans/reports/level-lag-and-smear.md). pop_front drops the oldest: a byte it left newest is no
+/// longer covered (the older ones are gone already). truncate cannot be undone byte by byte: clear and push the rest again.
+class UbShadow {
+public:
+    static constexpr uint64_t kShift = 8;
+    static constexpr uint64_t kSize = 1ull << kShift;
+
+    size_t size() const { return ranges_.size(); }
+
+    void push(uint64_t dst, uint64_t bytes, const uint8_t* data) {
+        const uint64_t tag = base_ + ranges_.size() + 1;   // (0: no update)
+        const uint64_t end = dst + bytes < dst ? ~uint64_t{0} : dst + bytes;
+        ranges_.push_back({dst, end});
+        for (uint64_t a = dst; a < end;) {
+            Granule& g = granules_[a >> kShift];
+            const uint64_t o = a & (kSize - 1), k = std::min<uint64_t>(kSize - o, end - a);
+            for (uint64_t i = 0; i < k; i++) {
+                g.covered += !g.tag[o + i];
+                g.tag[o + i] = tag;
+            }
+            std::memcpy(g.data + o, data + (a - dst), (size_t)k);
+            a += k;
+        }
+    }
+
+    void pop_front() {
+        if (ranges_.empty()) return;
+        const Range r = ranges_.front();
+        const uint64_t tag = base_ + 1;
+        ranges_.pop_front();
+        base_++;
+        for (uint64_t a = r.dst; a < r.end;) {
+            const uint64_t o = a & (kSize - 1), k = std::min<uint64_t>(kSize - o, r.end - a);
+            auto it = granules_.find(a >> kShift);
+            if (it != granules_.end()) {
+                Granule& g = it->second;
+                for (uint64_t i = 0; i < k; i++)
+                    if (g.tag[o + i] == tag) g.tag[o + i] = 0, g.covered--;
+                if (!g.covered) granules_.erase(it);
+            }
+            a += k;
+        }
+    }
+
+    void clear() {
+        base_ += ranges_.size();
+        ranges_.clear(), granules_.clear();
+    }
+
+    /// Whether any update in flight covers a byte of [addr, addr + n)
+    bool any(uint64_t addr, uint64_t n) const {
+        bool found = false;
+        each(addr, n, [&](const Granule& g, uint64_t o, uint64_t k, uint64_t) {
+            for (uint64_t i = 0; i < k && !found; i++) found = g.tag[o + i] != 0;
+            return !found;
+        });
+        return found;
+    }
+
+    /// The updates' bytes over p, the bytes of [addr, addr + n): what applying them all in order gives
+    void apply(uint64_t addr, uint64_t n, uint8_t* p) const {
+        each(addr, n, [&](const Granule& g, uint64_t o, uint64_t k, uint64_t at) {
+            for (uint64_t i = 0; i < k; i++)
+                if (g.tag[o + i]) p[at + i] = g.data[o + i];
+            return true;
+        });
+    }
+
+private:
+    struct Range {
+        uint64_t dst, end;
+    };
+    struct Granule {
+        uint64_t tag[kSize] = {};   // (the newest update's sequence number + 1, 0: none)
+        uint8_t data[kSize] = {};
+        uint32_t covered = 0;
+    };
+    std::deque<Range> ranges_;
+    uint64_t base_ = 0;
+    std::unordered_map<uint64_t, Granule> granules_;
+
+    /// fn(granule, offset in it, bytes, offset in the range) for the granules that hold any of [addr, addr + n); false stops
+    template <class Fn>
+    void each(uint64_t addr, uint64_t n, Fn&& fn) const {
+        if (!n || addr + n < addr || granules_.empty()) return;
+        const uint64_t end = addr + n;
+        for (uint64_t a = addr; a < end;) {
+            const uint64_t o = a & (kSize - 1), k = std::min<uint64_t>(kSize - o, end - a);
+            auto it = granules_.find(a >> kShift);
+            if (it != granules_.end() && !fn(it->second, o, k, a - addr)) return;
+            a += k;
         }
     }
 };

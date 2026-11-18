@@ -31,6 +31,7 @@ FIXTURE = r'''
 #include <vector>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using mkwvk::UbIndex;
+using mkwvk::UbShadow;
 struct Up { uint64_t dst; std::vector<uint8_t> bytes; };
 std::deque<Up> list;
 bool walk_any(uint64_t a, uint64_t n, size_t first, size_t lim) {
@@ -46,6 +47,7 @@ void apply(std::vector<uint8_t>& out, uint64_t a, size_t i) {
 int main() {
     std::mt19937_64 rng(1234);
     UbIndex ix;
+    UbShadow sh;
     const auto rnd = [&](uint64_t n) { return rng() % n; };
     std::vector<size_t> hits;
     uint8_t tag = 1;
@@ -62,12 +64,15 @@ int main() {
             tag = (uint8_t)(tag + 1) ? (uint8_t)(tag + 1) : 1;
             list.push_back(std::move(u));
             ix.push(dst, bytes);
+            sh.push(dst, bytes, list.back().bytes.data());
         } else if (op < 60) {
-            if (!list.empty()) list.pop_front(), ix.pop_front();
+            if (!list.empty()) list.pop_front(), ix.pop_front(), sh.pop_front();
         } else if (op < 61) {
             const size_t keep = list.empty() ? 0 : rnd(list.size() + 1);
             while (list.size() > keep) list.pop_back();
             ix.truncate(keep);
+            sh.clear();   // (as vk_replay.cpp's bench does: the rest pushed again)
+            for (const Up& u : list) sh.push(u.dst, u.bytes.size(), u.bytes.data());
         } else {   // (a lookup over a random window, as a worker's or a recording's)
             CHECK(ix.size() == list.size());
             const uint64_t a = rnd(4) == 0 ? 0x1000 + rnd(128) : 0x100000 + rnd(region + 512) - 256;
@@ -92,6 +97,14 @@ int main() {
                 apply(got, a, i);
             }
             CHECK(want == got);
+            {   // (the bytes over the whole list: the serial replay's lookups)
+                CHECK(sh.size() == list.size());
+                CHECK(sh.any(a, n) == walk_any(a, n, 0, list.size()));
+                std::vector<uint8_t> all_want(n, 0xee), all_got(n, 0xee);
+                for (size_t i = 0; i < list.size(); i++) apply(all_want, a, i);
+                sh.apply(a, n, all_got.data());
+                CHECK(all_want == all_got);
+            }
             size_t all = 0;
             for (size_t i = first; i < lim && i < list.size(); i++)
                 all += list[i].dst < a + n && a < list[i].dst + list[i].bytes.size();
@@ -122,6 +135,34 @@ int main() {
     const double index_us = std::chrono::duration<double, std::micro>(t2 - t1).count() / 400000;
     std::printf("20000 updates in flight: a lookup %.2f us walking, %.3f us by the index\n", walk_us, index_us);
     CHECK(index_us * 20 < walk_us);
+    // ---- what a Raiders level did: thousands of small updates piled on the same uniform buffers, each bound whole ----
+    list.clear();
+    UbIndex pile;
+    UbShadow pile_sh;
+    for (int i = 0; i < 10000; i++) {
+        const uint64_t dst = 0x50000000 + (uint64_t)(i % 48) * 16;   // (16-byte pieces of a 1 KB buffer, its last quarter never)
+        list.push_back({dst, std::vector<uint8_t>(16, (uint8_t)i)});
+        pile.push(dst, 16);
+        pile_sh.push(dst, 16, list.back().bytes.data());
+    }
+    std::vector<uint8_t> w(1024, 0), x(1024, 0), y(1024, 0);
+    const auto p0 = std::chrono::steady_clock::now();
+    for (int q = 0; q < 200; q++) for (size_t i = 0; i < list.size(); i++) apply(w, 0x50000000, i);
+    const auto p1 = std::chrono::steady_clock::now();
+    for (int q = 0; q < 200; q++) {
+        pile.overlapping(0x50000000, 1024, 0, pile.size(), hits);
+        for (size_t i : hits) apply(x, 0x50000000, i);
+    }
+    const auto p2 = std::chrono::steady_clock::now();
+    for (int q = 0; q < 200000; q++) pile_sh.apply(0x50000000, 1024, y.data());
+    const auto p3 = std::chrono::steady_clock::now();
+    CHECK(w == x && w == y);
+    const double pw = std::chrono::duration<double, std::micro>(p1 - p0).count() / 200;
+    const double pi = std::chrono::duration<double, std::micro>(p2 - p1).count() / 200;
+    const double ps = std::chrono::duration<double, std::micro>(p3 - p2).count() / 200000;
+    std::printf("10000 updates piled on one 1 KB buffer: an overlay %.1f us walking, %.1f us by the index, %.2f us by the bytes\n",
+                pw, pi, ps);
+    CHECK(ps * 20 < pw && ps * 20 < pi);
     std::printf("PASS: the uniform update index answers as the walk\n");
 }
 '''
