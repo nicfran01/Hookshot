@@ -49,6 +49,7 @@
 #include "as_submitted_policy.h"   // (raiders, T17a)
 #include "skip_code.h"
 #include "stall_watch_policy.h"   // (raiders: RX_VK_STALL_SEC)
+#include "raiders_skip.h"         // (raiders: the default RX_VK_SKIP_PROG)
 #include "vk_occlusion.h"     // (raiders) samples-passed reports from occlusion queries
 
 #include "shaders/clear_f_frag_spv.h"
@@ -5958,6 +5959,14 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (told++ < 2)
                 logf("vk: draws of program %016llx left out: its targets have no view (RX_VK_SKIP_PROG=- runs them anyway)",
                      (unsigned long long)cp->key);
+            return;
+        }
+        // ((raiders) Raiders' default list, raiders_skip.h: cffdbb02c4dfbd39 hangs the Deck's GPU while a level loads)
+        if (raiders_skip::default_skip(skip_env_unset, vk_game_oot.load(std::memory_order_relaxed), cp->key)) {
+            static std::atomic<int> told{0};
+            if (told++ < 2)
+                logf("vk: draws of program %016llx left out by default: it hangs the GPU (RX_VK_SKIP_PROG=- runs it); its code:%s",
+                     (unsigned long long)cp->key, program_code_keys(s).c_str());
             return;
         }
         // (the list parsed once into key prefixes: it was a snprintf and a string compare on every draw)
