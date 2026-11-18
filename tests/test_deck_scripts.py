@@ -44,6 +44,20 @@ class DeckScriptTests(unittest.TestCase):
         self.assertIn('mkdir -p "$OOT_WORK/image"', lift)   # (the chunk boundaries' folder, as make_game.py makes it)
         self.assertLess(lift.index('mkdir -p "$OOT_WORK/image"'), lift.index("nx2/lift.py"))
 
+    def test_the_build_takes_only_known_switches(self):
+        # (T22) NAME=VALUE words reach the container only for the names in BUILD_VARS, with plain values: checked before any SSH
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("no bash")
+        build = (DECK / "build.sh").read_text(encoding="utf-8")
+        self.assertIn('for kv in "${@:3}"; do export "$kv"; done', build)
+        for name in ("A64_HOT_FUNCS", "A64_HOT_CHUNK", "RX_PGO"):
+            self.assertIn(name, build[build.index("BUILD_VARS="):build.index("\n", build.index("BUILD_VARS="))])
+        env = dict(os.environ, DECK_HOST="nobody@invalid.invalid")
+        for argv in (["HOME=/tmp"], ["RX_PGO=$(id)"], ["A64_HOT_FUNCS=a;b"], ["--bogus"]):
+            r = subprocess.run([bash, str(DECK / "build.sh")] + argv, capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(r.returncode, 2, (argv, r.stderr))
+
     def test_the_run_rejects_odd_args_before_the_deck(self):
         bash = shutil.which("bash")
         if not bash:

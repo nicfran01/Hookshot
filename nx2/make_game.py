@@ -359,6 +359,13 @@ def check_modules(exefs):
                      "Hookshot developers." % (name, head.hex()))
 
 
+def perf_files(cfg):
+    """(raiders, T22) The game's performance files (games/<id>/game.py PERF_FILES, looked for in work/) and the one of them that
+    is the play profile (.prof), or None"""
+    names = tuple(getattr(cfg, "PERF_FILES", ()) or ())
+    return names, next((n for n in names if n.endswith(".prof")), None)
+
+
 def select_game(exefs):
     """(raiders) The game this exefs is (nx2/game.py), or an @@error naming the ones supported"""
     try:
@@ -1581,8 +1588,10 @@ def main(a=None):
     check_supported_build(exefs)
     check_romfs(exefs, romfs)   # (raiders) before the lift: a romfs copied short is said now
 
-    # (made once on the development PC: lists of addresses and counts, no game code)
-    for name in ("hot_funcs.txt", "hot_order.txt", "hookshot_pieces.prof", "hookshot.res"):
+    # (made once on the development PC: lists of addresses and counts, no game code). (raiders, T22) the names are the game's
+    # PERF_FILES (games/<id>/game.py): Raiders' profile is raiders_pieces.prof, never Ocarina's hookshot_pieces.prof
+    perf, profile = perf_files(select_game(exefs))
+    for name in perf:
         src = os.path.join(ROOT, "work", name)
         dst = os.path.join(work, name)
         # (copied only when it differs: a compiler still ending from a cancelled build keeps the profile mapped, WinError 1224)
@@ -1595,8 +1604,8 @@ def main(a=None):
     env = {"OOT_WORK": work, "OOT_EXEFS": exefs, "OOT_ROMFS": romfs, "OOT_DUMP": out, "RX_RELEASE": "1", "A64_HOT_CHUNK": "1"}
     if os.path.exists(os.path.join(work, "hot_funcs.txt")):
         env["A64_HOT_FUNCS"] = os.path.join(work, "hot_funcs.txt")
-    if os.path.exists(os.path.join(work, "hookshot_pieces.prof")) and profile_readable(os.path.join(work, "hookshot_pieces.prof")):
-        env["RX_PGO"] = os.path.join(work, "hookshot_pieces.prof")
+    if profile and os.path.exists(os.path.join(work, profile)) and profile_readable(os.path.join(work, profile)):
+        env["RX_PGO"] = os.path.join(work, profile)
 
     say("stage", "lift", "Translating the game to PC code")
     # (the same game, tools and settings as the lift before: its C is what this lift would write, and nothing recompiles from it. A

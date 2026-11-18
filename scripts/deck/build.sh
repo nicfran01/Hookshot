@@ -4,15 +4,22 @@
 #     scripts/deck/build.sh --vk-only   the Vulkan back end alone, no game (T03): $DECK_ROOT/vk-work/sa/build/hookshot_vk.so
 #     scripts/deck/build.sh             lift + build from $DECK_ROOT/dump (T08): $DECK_ROOT/work/sa/build/hookshot
 #     scripts/deck/build.sh --full      make_game.py: the game folder ~/Games/raiders
+#     scripts/deck/build.sh [mode] [NAME=VALUE ...]
+#
+# (raiders, T22) NAME=VALUE words set build switches inside the container, for the lift and build steps: only the names in
+# BUILD_VARS (the hot list, its piece count, the profile, the hot code's level, the link order). Paths are the Deck's, e.g.
+# A64_HOT_FUNCS=/home/deck/raiders/work/hot_funcs.txt A64_HOT_CHUNK=1 RX_PGO=gen.
 #
 # The log is tee'd to build.log in the work folder. The last line printed is the path of what was built.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
+BUILD_VARS="A64_HOT_FUNCS A64_HOT_CHUNK RX_PGO RX_HOT_OPT RX_NO_ORDER"   # (raiders, T22)
 JOBS=${HOOKSHOT_JOBS:-4}   # (16 GB shared with the GPU: 04-steam-deck.md section 7; the memory gate stays on)
 
 if [ "${1:-}" = --inside ]; then
     mode=$2
+    for kv in "${@:3}"; do export "$kv"; done   # (raiders, T22: checked against BUILD_VARS on the Mac)
     ROOT=$(cd "$(dirname "$0")/../.." && pwd)
     R=$(dirname "$ROOT")
     D=$R/deps
@@ -56,13 +63,18 @@ if [ "${1:-}" = --inside ]; then
     exit 0
 fi
 
-mode=lift sync=1
+mode=lift sync=1 vars=()
 for a in "$@"; do
     case $a in
         --vk-only) mode=vk-only ;;
         --full) mode=full ;;
         --no-sync) sync=0 ;;
-        *) echo "usage: scripts/deck/build.sh [--vk-only | --full] [--no-sync]" >&2; exit 2 ;;
+        *=*)   # (raiders, T22) a build switch: a known name and a plain value
+            k=${a%%=*} v=${a#*=}
+            [[ " $BUILD_VARS " == *" $k "* ]] || { echo "build: $k is not one of: $BUILD_VARS" >&2; exit 2; }
+            [[ $v =~ ^[A-Za-z0-9_./:-]*$ ]] || { echo "build: $k takes a plain value (letters, digits, _ . / : -): $v" >&2; exit 2; }
+            vars+=("$a") ;;
+        *) echo "usage: scripts/deck/build.sh [--vk-only | --full] [--no-sync] [NAME=VALUE ...] (NAME in: $BUILD_VARS)" >&2; exit 2 ;;
     esac
 done
 need_deck
@@ -73,4 +85,5 @@ if [ "$mode" != vk-only ]; then
     deck "[ -d $(quote "$R/dump/exefs") ] && [ -d $(quote "$R/dump/romfs") ]" ||
         { echo "build: no dump at $R/dump/{exefs,romfs} on the Deck (the user copies it there)" >&2; exit 1; }
 fi
-in_box "$R" build.sh --inside "$mode"
+[ ${#vars[@]} -gt 0 ] && echo "build: ${vars[*]}"
+in_box "$R" build.sh --inside "$mode" ${vars[@]+"${vars[@]}"}

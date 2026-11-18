@@ -772,10 +772,13 @@ def main():
             # (EvilOOT) host/rx_nowgpu.c stands in for the WebGPU renderer only when there is no wgpu-native to build it with (Linux has
             # its own stand-ins, host/posix/linux_stubs.c)
             have_wgpu = os.path.isfile(os.path.join(WGPU, "include", "webgpu", "webgpu.h"))
-            host_srcs = sorted(os.path.join(HOST, f) for f in os.listdir(HOST) if f.endswith(".c") and (f != "pgo_rt.c" or PGO == "gen")
+            host_srcs = sorted(os.path.join(HOST, f) for f in os.listdir(HOST) if f.endswith(".c") and (f != "pgo_rt.c" or (PGO == "gen" and not LINUX))
                                and not (LINUX and f in ("display.c", "mf_av1.c", "rx_nowgpu.c")) and (f != "rx_nowgpu.c" or not have_wgpu))
             if LINUX:   # (the window on SDL2, the Win32 calls on POSIX, no Media Foundation and no WebGPU renderer)
                 host_srcs += [os.path.join(POSIX, f) for f in ("win32_posix.c", "display_sdl.c", "linux_stubs.c", "prof.c")]
+                # (raiders, T22) RX_PGO=gen: host/pgo_rt.c is COFF-only; compiler-rt's profile runtime with HOS_PGO's files instead
+                if PGO == "gen":
+                    host_srcs.append(os.path.join(POSIX, "pgo_posix.c"))
             # (raiders) the built-in fonts' stand-in (host/nn_pl_font.c), a C file of the build's own: nx2/host_font.py
             host_srcs.append(host_font.write(os.path.join(gen_dir, "host_font.c")))
         else:
