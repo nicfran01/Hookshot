@@ -3489,19 +3489,17 @@ void stall_watch_start() {
     logf("vk: RX_VK_STALL_SEC: the markers reported once the GPU has sat in the same work for %.1f s", sec);
     std::thread([sec] {
         const auto t0 = std::chrono::steady_clock::now();
+        sw::Markers markers;
         sw::Clock clock;
-        uint32_t from = 1;
         for (;;) {
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            const uint32_t n = checkpoint_n.load();
             const auto word = [](uint32_t s, uint32_t k) { return marker_words[2 * ((s - 1) & 0xFFFF) + k] == s; };
-            const sw::Scan sc = sw::scan(from, n, [&](uint32_t s) { return word(s, 0); },
-                                         [&](uint32_t s) { return word(s, 1); });
-            from = sc.last_done + 1;
+            const sw::Look l = markers.look(checkpoint_n.load(), [&](uint32_t s) { return word(s, 0); },
+                                            [&](uint32_t s) { return word(s, 1); });
             const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            if (!clock.update(sc, now, sec)) continue;
-            logf("vk: GPU stall: no draw or dispatch finished for %.1f s (at %.1f s of the run); marker %u reached, the "
-                 "work before it unfinished", now - clock.since, now, sc.first_stuck);
+            if (!clock.update(l, now, sec)) continue;
+            logf("vk: GPU stall: no draw or dispatch finished for %.1f s (at %.1f s of the run); %u markers reached with "
+                 "their earlier work unfinished, the first %u", now - clock.since, now, l.stuck, l.first_stuck);
             buffer_markers_report();
             if (host && host->log_flush) host->log_flush();
         }

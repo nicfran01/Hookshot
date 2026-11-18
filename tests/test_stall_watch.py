@@ -25,11 +25,12 @@ static int bad = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL:%d %s\n", __LINE__, #x); bad++; } } while (0)
 struct Words {   // (marker s: top word, bottom word, as vk_draw.cpp's ring holds them)
     std::vector<uint32_t> top = std::vector<uint32_t>(sw::kRing), bottom = std::vector<uint32_t>(sw::kRing);
+    uint32_t bottom_reads = 0;
     void reach(uint32_t s) { top[(s - 1) & (sw::kRing - 1)] = s; }
     void finish(uint32_t s) { reach(s); bottom[(s - 1) & (sw::kRing - 1)] = s; }
-    sw::Scan scan(uint32_t from, uint32_t n) const {
-        return sw::scan(from, n, [&](uint32_t s) { return top[(s - 1) & (sw::kRing - 1)] == s; },
-                        [&](uint32_t s) { return bottom[(s - 1) & (sw::kRing - 1)] == s; });
+    sw::Look look(sw::Markers& m, uint32_t n) {
+        return m.look(n, [&](uint32_t s) { return top[(s - 1) & (sw::kRing - 1)] == s; },
+                      [&](uint32_t s) { bottom_reads++; return bottom[(s - 1) & (sw::kRing - 1)] == s; });
     }
 };
 int main() {
@@ -40,66 +41,75 @@ int main() {
     CHECK(sw::seconds("-1") == 0);
     CHECK(sw::seconds("1.5") == 1.5);
     CHECK(sw::seconds("x") == 3.0);
-    // the ring's first marker
+    // the ring's first marker (the ring holds markers n - 0xFFFF .. n, as buffer_markers_report reads it)
     CHECK(sw::ring_first(0) == 1);
     CHECK(sw::ring_first(10) == 1);
     CHECK(sw::ring_first(sw::kRing - 1) == 1);
-    CHECK(sw::ring_first(sw::kRing + 9) == 10);   // (the ring holds markers n - 0xFFFF .. n, as buffer_markers_report reads it)
+    CHECK(sw::ring_first(sw::kRing + 9) == 10);
     {   // nothing set
         Words w;
-        const sw::Scan s = w.scan(1, 0);
-        CHECK(s.last_done == 0 && s.first_stuck == 0);
+        sw::Markers m;
+        const sw::Look l = w.look(m, 0);
+        CHECK(l.newly_done == 0 && l.stuck == 0 && l.first_stuck == 0);
     }
-    {   // all finished: no stall
+    {   // all finished: progress, nothing stuck; the next look reads no bottom word again
         Words w;
+        sw::Markers m;
         for (uint32_t s = 1; s <= 5; s++) w.finish(s);
-        const sw::Scan s = w.scan(1, 5);
-        CHECK(s.last_done == 5 && s.first_stuck == 0);
+        sw::Look l = w.look(m, 5);
+        CHECK(l.newly_done == 5 && l.stuck == 0);
+        w.bottom_reads = 0;
+        l = w.look(m, 5);
+        CHECK(l.newly_done == 0 && l.stuck == 0 && w.bottom_reads == 0);
     }
-    {   // the GPU in the draw after marker 3: 4 and 5 reached (the command processor runs ahead), 6 not yet
+    {   // hang1's shape: numbers handed out on several recording threads, so a stuck draw (4) is numbered below markers
+        // that finished (5..7, recorded on another thread and submitted first)
         Words w;
+        sw::Markers m;
         for (uint32_t s = 1; s <= 3; s++) w.finish(s);
-        w.reach(4), w.reach(5);
-        const sw::Scan s = w.scan(1, 8);
-        CHECK(s.last_done == 3 && s.first_stuck == 4);
-        const sw::Scan again = w.scan(4, 8);   // (the thread's next look starts after the last finished marker)
-        CHECK(again.last_done == 3 && again.first_stuck == 4);
+        w.reach(4);
+        for (uint32_t s = 5; s <= 7; s++) w.finish(s);
+        sw::Look l = w.look(m, 9);
+        CHECK(l.newly_done == 6 && l.stuck == 1 && l.first_stuck == 4);
+        l = w.look(m, 9);   // (nothing moves)
+        CHECK(l.newly_done == 0 && l.stuck == 1 && l.first_stuck == 4);
     }
     {   // recorded, not submitted: never reached, not a stall
         Words w;
+        sw::Markers m;
         for (uint32_t s = 1; s <= 3; s++) w.finish(s);
-        const sw::Scan s = w.scan(1, 100);
-        CHECK(s.last_done == 3 && s.first_stuck == 0);
+        const sw::Look l = w.look(m, 100);
+        CHECK(l.newly_done == 3 && l.stuck == 0);
     }
-    {   // a reached marker followed by a finished one was not stuck
+    {   // past the ring: only markers n - 0xFFFF .. n are read
         Words w;
-        w.finish(1), w.reach(2), w.finish(3);
-        const sw::Scan s = w.scan(1, 3);
-        CHECK(s.last_done == 3 && s.first_stuck == 0);
-    }
-    {   // past the ring: the scan starts at the ring's first marker
-        Words w;
+        sw::Markers m;
         const uint32_t n = sw::kRing + 100;
         for (uint32_t s = sw::ring_first(n); s <= n - 2; s++) w.finish(s);
         w.reach(n - 1);
-        const sw::Scan s = w.scan(1, n);
-        CHECK(s.last_done == n - 2 && s.first_stuck == n - 1);
+        const sw::Look l = w.look(m, n);
+        CHECK(l.newly_done == n - 2 - sw::ring_first(n) + 1 && l.stuck == 1 && l.first_stuck == n - 1);
     }
-    {   // the clock: reported once the stall has lasted sec, once per stall, again after progress
+    {   // the clock: reported once a stall has lasted sec, once per stall, again after progress
         sw::Clock c;
-        sw::Scan idle{3, 0}, stuck{3, 4}, moved{9, 10};
-        CHECK(!c.update(idle, 0.0, 3.0));
+        const sw::Look idle{0, 0, 0}, busy{4, 1, 9}, stuck{0, 1, 9};
+        CHECK(!c.update(busy, 0.0, 3.0));
         CHECK(!c.update(stuck, 0.2, 3.0));
         CHECK(!c.update(stuck, 2.9, 3.0));
-        CHECK(c.update(stuck, 3.1, 3.0));   // (3.1 s since the last look with nothing stuck)
-        CHECK(!c.update(stuck, 6.0, 3.0));  // (once)
-        CHECK(!c.update(moved, 6.2, 3.0));  // (progress: the clock starts again)
-        CHECK(!c.update(moved, 9.1, 3.0));
-        CHECK(c.update(moved, 9.3, 3.0));
+        CHECK(c.update(stuck, 3.1, 3.0));    // (3.1 s since the last look with progress)
+        CHECK(!c.update(stuck, 6.0, 3.0));   // (once)
+        CHECK(!c.update(busy, 6.2, 3.0));    // (progress: the clock starts again)
+        CHECK(!c.update(stuck, 9.1, 3.0));
+        CHECK(c.update(stuck, 9.3, 3.0));
+        CHECK(!c.update(idle, 9.5, 3.0));    // (the GPU idle: nothing reached and unfinished)
+        CHECK(!c.update(stuck, 12.4, 3.0));
+        CHECK(c.update(stuck, 12.6, 3.0));
         sw::Clock off;
         CHECK(!off.update(stuck, 0.0, 0) && !off.update(stuck, 100.0, 0));
-        sw::Clock busy;   // (frames finishing all the time: never)
-        for (uint32_t i = 0; i < 100; i++) CHECK(!busy.update(sw::Scan{i, i + 1}, i * 0.2, 3.0));
+        sw::Clock playing;   // (frames finishing all the time, a draw always in flight: never)
+        for (uint32_t i = 0; i < 100; i++) CHECK(!playing.update(busy, i * 0.2, 3.0));
+        sw::Clock paused;    // (the CPU busy for seconds, nothing submitted: never)
+        for (uint32_t i = 0; i < 100; i++) CHECK(!paused.update(idle, i * 0.2, 3.0));
     }
     if (!bad) std::printf("policy: all cases\n");
     return bad != 0;
@@ -133,6 +143,7 @@ def check_sources():
          "the watch reads RX_VK_STALL_SEC through the policy")
     need("if (sec <= 0 || !marker_words) return;" in watch, "no watch when off or without buffer markers")
     need("marker_words[2 * ((s - 1) & 0xFFFF) + k] == s" in watch, "the words read as set_checkpoint writes them")
+    need("markers.look(checkpoint_n.load()," in watch, "each look covers the markers set so far, in any order")
     need(watch.index("clock.update(") < watch.index("buffer_markers_report();") < watch.index("host->log_flush()"),
          "a stall is reported through buffer_markers_report, then the log is flushed")
     need(").detach();" in watch, "the watch runs on a thread of its own")
