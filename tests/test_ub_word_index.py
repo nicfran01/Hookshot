@@ -50,6 +50,8 @@ bool ub_gap_holds(uint64_t addr, uint64_t n, size_t first, size_t lim) {
 bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
     return ub_gap_holds(addr, n, first, lim);
 }
+bool ub_index_on() { return false; }   // ((raiders) the walk: ub_index.h is tests/test_ub_index.py's)
+void ub_apply_indexed(uint64_t, uint8_t*, uint64_t, size_t, size_t) {}
 uint64_t reads = 0;
 bool fail_read = false;
 bool memory_read_as_submitted(uint64_t addr, void* dst, uint64_t n) {
