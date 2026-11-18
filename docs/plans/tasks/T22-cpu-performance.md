@@ -57,9 +57,9 @@ or better in normal play (Gate 2).
    rebuild with `RX_PGO=<file>`. Name the result as `PERF_FILES` says (`raiders_pieces.prof`) and make
    `make_game.py` look up the game config's names instead of `hookshot_pieces.prof` (`:1305`, `:1318`).
 5. Measure after each of steps 3 and 4. Report the gain of each separately.
-6. Frame cap: from the final distribution choose 60, 45, 40 or 30. Set the game's cap
-   (`frame rate cap` row / its option key) and gamescope's limiter to match; `Game speed = Real time`.
-   Verify animation speed against T17's stopwatch check. Record fps at 15 W and at 10 W TDP.
+6. **Moved to T22a** (`BLOCKER-T22-2026-11-17.md`, option A): a cap below 60 slows the game until Raiders has a
+   real-time step. Here: report the final distribution against 60 and 30 (share of frames over 16.7 and 33.4 ms)
+   for T22a to choose the cap from.
 7. If the result is below a stable 30 fps: list the top five lifted functions and runtime functions by
    samples (addresses and SDK/runtime names only), what was tried, and options (upstream performance PRs to
    watch, `RX_MARCH`, lower `HOS_CORES`, lower resolution if the GPU contributes).
@@ -76,5 +76,10 @@ git status --porcelain | grep -ci "hot_funcs\|hot_order\|\.prof"     # 0
 
 ## Report
 `docs/plans/reports/T22-performance.md`: the time breakdown, the thread-experiment table, gains from the hot
-list and from PGO, the chosen cap and settings, fps at 15 W and 10 W, build times with the hot list, and the
-Gate 2 statement (met, or not with the options).
+list and from PGO, the final distribution against 60 and 30, and build times with the hot list. The cap, its
+settings, fps at 15 W and 10 W and the Gate 2 statement are T22a's.
+
+## Change log
+- 2026-11-17 (`reports/BLOCKER-T22-2026-11-17.md`, option A): step 6 (the cap, power, Gate 2) moved to T22a;
+  the acceptance criterion stays, as a measure of whether a 30 cap would hold. The acceptance run adds
+  `--user-from ~/raiders/work/t17_user_seed` (the real save is not touched).

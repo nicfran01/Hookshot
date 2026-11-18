@@ -31,7 +31,8 @@ One file per implementation task, each sized for one Opus session. Order and dep
 | [T19](T19-movies.md) | M6 | Deck | `nn::movie` to VP9 |
 | [T20](T20-deck-memory.md) | M7 | Deck | Memory budget and Deck profile |
 | [T21](T21-shader-and-pipeline-caches.md) | M7 | Deck | Shader preparation, pipeline caches, Steam pre-caching |
-| [T22](T22-cpu-performance.md) | M7 | Deck | Threads, hot list, PGO, frame cap (Gate 2 verdict) |
+| [T22](T22-cpu-performance.md) | M7 | Deck | Threads, hot list, PGO (the cap moved to T22a) |
+| [T22a](T22a-raiders-realtime-step.md) | M7 | Mac + Deck | Raiders' game speed below 60 fps, then the frame cap (Gate 2 verdict; added after T22) |
 | [T23](T23-stability-soak.md) | M7 | Deck | Hour-long soak, GPU hangs, suspend/resume |
 | [T24](T24-packaging.md) | M8 | Mac + Deck | AppImage, launcher, Gaming Mode |
 | [T25](T25-upstream-prs.md) | M8 | Mac | Prepare generic fixes for upstream |
