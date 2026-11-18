@@ -50,6 +50,7 @@
 
 #include "vk_internal.h"
 #include "as_submitted_policy.h"   // (raiders, T17c)
+#include "ub_index.h"   // (raiders) the uniform updates by address
 #include "vk_occlusion.h"   // (raiders) samples-passed reports from occlusion queries
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -478,6 +479,39 @@ struct UbUpdate {
 };
 std::deque<UbUpdate> ub_updates;   // in stream order, oldest first
 std::atomic<uint64_t> ub_list_epoch{1};   // (bumped when that deque gains or loses an update)
+// ((raiders) the same updates by address, kept beside the deque wherever it changes: ub_index.h. The lookups below walked
+// the whole deque (draws x updates a frame: 8 fps in a Raiders level on the Deck). RX_VK_UB_INDEX=0: the walks, as before;
+// RX_VK_UB_INDEX_OFF_FILE=<path>: the walks while that file exists (an A/B in one session); RX_VK_UB_INDEX_CHECK=1: both,
+// and the first differences logged)
+UbIndex ub_index;
+UbShadow ub_shadow;   // ((raiders) and the bytes they leave: a lookup over all of them (the serial replay's) reads only its bytes)
+bool ub_whole(size_t first, size_t lim) { return first == 0 && lim >= ub_updates.size(); }
+std::atomic<int64_t> st_ub_index_bad{0};
+size_t st_ub_list_peak = 0;   // (the most updates in flight since the last frame statistics)
+bool ub_index_on() {
+    static const bool env_on = !(getenv("RX_VK_UB_INDEX") && atoi(getenv("RX_VK_UB_INDEX")) == 0);
+    if (!env_on) return false;
+    static const char* path = getenv("RX_VK_UB_INDEX_OFF_FILE");
+    if (!path) return true;
+    static std::atomic<int64_t> next{0};
+    static std::atomic<bool> off{false};
+    const int64_t now = GetTickCount64();
+    if (now >= next.load(std::memory_order_relaxed)) {
+        next.store(now + 200, std::memory_order_relaxed);
+        const bool v = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+        if (v != off.exchange(v)) logf("vk: uniform update index: %s (A/B file)", v ? "OFF, the walks" : "on");
+    }
+    return !off.load(std::memory_order_relaxed);
+}
+bool ub_index_check() {
+    static const bool v = getenv("RX_VK_UB_INDEX_CHECK") != nullptr;
+    return v;
+}
+void ub_index_mismatch(const char* what, uint64_t addr, uint64_t n, size_t first, size_t lim) {
+    if (st_ub_index_bad.fetch_add(1, std::memory_order_relaxed) < 20)
+        logf("vk: uniform update index differs from the walk (%s): %#llx +%#llx, positions %zu-%zu of %zu", what,
+             (unsigned long long)addr, (unsigned long long)n, first, lim, ub_updates.size());
+}
 thread_local uint64_t ub_gen = 0;   // (each recording thread's: its draws' overlays change with what it passed)
 
 // ---- parallel replay (RX_VK_PARALLEL=<threads>): MKW hands over nearly a frame's draws in one command buffer with
@@ -515,6 +549,8 @@ void ub_prune(uint64_t done) {
     if (ub_updates.empty() || ub_updates.front().value > done) return;
     while (!ub_updates.empty() && ub_updates.front().value <= done) {
         ub_updates.pop_front();
+        ub_index.pop_front();   // ((raiders) beside the deque)
+        ub_shadow.pop_front();
         if (ub_first_of_recording) ub_first_of_recording--;
     }
     ub_list_epoch.fetch_add(1, std::memory_order_relaxed);
@@ -556,6 +592,21 @@ bool ub_gap_holds(uint64_t addr, uint64_t n, size_t first, size_t lim) {
 bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
     if (first > lim) return false;
     const uint64_t epoch = ub_list_epoch.load(std::memory_order_relaxed);
+    if (ub_index_on()) {   // ((raiders) the updates near the range, not all of them: ub_index.h)
+        uint64_t lo = 0, hi = 0;
+        const bool whole = ub_whole(first, lim) && n && addr + n > addr;
+        const bool free = whole ? !ub_shadow.any(addr, n) : ub_index.gap(addr, n, first, lim, &lo, &hi);
+        if (whole) lo = addr, hi = addr + n;
+        if (ub_index_check()) {
+            bool walk = !!n && addr + n >= addr;
+            for (size_t i = first; walk && i < std::min(lim, ub_updates.size()); i++)
+                walk = !(ub_updates[i].dst < addr + n && addr < ub_updates[i].dst + ub_updates[i].bytes.size());
+            if (walk != free || ub_index.size() != ub_updates.size()) ub_index_mismatch("gap", addr, n, first, lim);
+        }
+        if (!free) return false;
+        ub_gap_cache = {epoch, lo, hi, first, lim, true};
+        return true;
+    }
     static thread_local std::vector<uint64_t> dst, end;
     dst.clear();
     end.clear();
@@ -621,6 +672,28 @@ void ub_copy_keep(uint64_t addr, uint64_t n, const uint8_t* base, size_t first, 
     c.on = true, c.base = base, c.addr = addr, c.n = n, c.at = at, c.first = first, c.lim = lim;
     c.rec = rec_value_now, c.view = view, c.epoch = epoch;
 }
+/// ((raiders) The updates at positions [first, lim) that overlap [addr, addr + n) applied over p, as the walks below apply
+/// them, found by the index (ub_index.h). RX_VK_UB_INDEX_CHECK=1: the walk's bytes beside them, the differences logged)
+void ub_apply_indexed(uint64_t addr, uint8_t* p, uint64_t n, size_t first, size_t lim) {
+    static thread_local std::vector<size_t> hits;
+    static thread_local std::vector<uint8_t> walked;
+    const bool whole = ub_whole(first, lim);
+    if (!whole) ub_index.overlapping(addr, n, first, lim, hits);
+    const bool check = ub_index_check() && n <= 65536;
+    if (check) walked.assign(p, p + n);
+    const auto apply = [&](uint8_t* out, size_t i) {
+        const UbUpdate& u = ub_updates[i];
+        const uint64_t lo = std::max(addr, u.dst), hi = std::min(addr + n, u.dst + u.bytes.size());
+        if (lo < hi) std::memcpy(out + (lo - addr), u.bytes.data() + (lo - u.dst), hi - lo);
+    };
+    if (whole) ub_shadow.apply(addr, n, p);
+    else
+    for (size_t i : hits) apply(p, i);
+    if (!check) return;
+    for (size_t i = first; i < std::min(lim, ub_updates.size()); i++) apply(walked.data(), i);
+    if (std::memcmp(walked.data(), p, n) || ub_index.size() != ub_updates.size() || ub_shadow.size() != ub_updates.size())
+        ub_index_mismatch(whole ? "overlay, bytes" : "overlay", addr, n, first, lim);
+}
 uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, const std::function<uint64_t(uint64_t)>& alloc) {
     // (a worker: those before its place in the stream; a background thread: none, not even the list's size)
     const size_t lim = ub_limit ? std::min(ub_limit, ub_updates.size()) : 0;
@@ -633,6 +706,9 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, const std::functio
     if (ub_try_gap(first, lim, addr, n)) return UINT64_MAX;
     const uint64_t epoch = ub_list_epoch.load(std::memory_order_relaxed);
     bool any = false;
+    const bool indexed = ub_index_on();   // ((raiders) only the updates near the range: ub_index.h)
+    if (indexed) any = ub_whole(first, lim) ? ub_shadow.any(addr, n) : ub_index.any(addr, n, first, lim);
+    else
     for (size_t i = first; i < lim; i++) {
         const UbUpdate& u = ub_updates[i];
         if (u.dst < addr + n && addr < u.dst + u.bytes.size()) {
@@ -645,6 +721,8 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, const std::functio
     if (at == UINT64_MAX) return UINT64_MAX;
     uint8_t* p = base + at;
     if (!memory_read_as_submitted(addr, p, n)) std::memset(p, 0, n);
+    if (indexed) ub_apply_indexed(addr, p, n, first, lim);
+    else
     for (size_t i = first; i < lim; i++) {
         const UbUpdate& u = ub_updates[i];
         const uint64_t lo = std::max(addr, u.dst), hi = std::min(addr + n, u.dst + u.bytes.size());
@@ -679,6 +757,10 @@ bool ub_read(uint64_t addr, void* dst, uint64_t n) {
             w = {};
             w.on = true, w.addr = addr, w.v = v, w.rec = rec_value_now, w.page = page;
         }
+        return true;
+    }
+    if (ub_index_on()) {   // ((raiders) only the updates near the range: ub_index.h)
+        ub_apply_indexed(addr, (uint8_t*)dst, n, 0, lim);
         return true;
     }
     for (size_t i = 0; i < lim; i++) {
@@ -956,6 +1038,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 UbUpdate up{rec_value_now, u.dst, std::vector<uint8_t>(a + sizeof u, a + sizeof u + u.size)};
                 ub_updates.push_back(std::move(up));
                 ub_list_epoch.fetch_add(1, std::memory_order_relaxed);
+                ub_index.push(u.dst, u.size);   // ((raiders) beside the deque)
+                ub_shadow.push(u.dst, u.size, ub_updates.back().bytes.data());
+                st_ub_list_peak = std::max(st_ub_list_peak, ub_updates.size());
                 ub_gen++;
                 st_ub_updates++;
             }
@@ -1674,6 +1759,9 @@ void bench_frame(int64_t presents) {
     for (int i = 0; i < times; i++) {
         vkDeviceWaitIdle(dev.device);
         ub_updates.resize(ub_before);   // (the last time's uniform updates are written: as if pruned)
+        ub_index.truncate(ub_before);   // ((raiders) beside the deque)
+        ub_shadow.clear();   // (its bytes cannot be taken back one update at a time: made again from what is left)
+        for (const UbUpdate& u : ub_updates) ub_shadow.push(u.dst, u.bytes.size(), u.bytes.data());
         const auto t0 = std::chrono::steady_clock::now();
         for (const auto& h : frame_submits) bench_replay(h);
         ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -2840,6 +2928,11 @@ void log_frame_stats() {
              (st_ub_overlays - l_ubo) / 120.0, (st_wait_ns - l_wait) / 120.0 / 1e6, (long long)pl, pms,
              (long long)tr, (long long)fl, texture_count(), (unsigned long long)(texture_bytes() >> 20));
         draw_skip_report(120.0);
+        // ((raiders) the uniform updates in flight, which each uniform buffer binding and handle read searched: ub_index.h)
+        logf("vk: uniform updates in flight: %zu now, %zu at most; lookups %s%s, %lld differences from the walk",
+             ub_updates.size(), st_ub_list_peak, ub_index_on() ? "by the index" : "by walking the list",
+             ub_index_check() ? " (checked against the walk)" : "", (long long)st_ub_index_bad.load(std::memory_order_relaxed));
+        st_ub_list_peak = 0;
         {   // (hookshot: the full barriers recorded and the ones left out as the second of two in a row, RX_VK_BARRIER_DEDUPE_OFF=1)
             static int64_t l_made, l_left;
             int64_t made = 0, left = 0;
