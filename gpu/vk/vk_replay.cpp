@@ -2954,6 +2954,17 @@ void status_tick() {
     char v[128];
     sl::vram_text(v, sizeof v, used, allowed, known);
     logf("vk: status: %d frames, the slowest %.1f ms; %s%s", sl::kEvery, slowest_ns / 1e6, v, dlss);
+    {   // (raiders, T21) what play has cost in pipelines since the start, totals: a first visit against a second, a cold cache
+        // against a warm one (docs/plans/reports/T21-shader-caches.md)
+        int64_t compiled = 0, from_driver = 0, from_start = 0, hits = 0, unknown = 0, skips = 0, waits = 0;
+        double compile_ms = 0, wait_ms = 0;
+        play_pipeline_totals(&compiled, &compile_ms, &from_driver, &from_start, &hits, &unknown);
+        draw_stats3(&skips, &waits, &wait_ms);
+        logf("vk: status: since the start, %lld pipelines compiled in play (%.0f ms); from a cache: %lld the driver's, %lld the "
+             "start's, %lld hits by the creation feedback; %lld not known; %lld draws left out while not ready, %lld waits (%.0f ms); "
+             "%lld frames", (long long)compiled, compile_ms, (long long)from_driver, (long long)from_start, (long long)hits,
+             (long long)unknown, (long long)skips, (long long)waits, wait_ms, (long long)frames);
+    }
     slowest_ns = 0;
 }
 

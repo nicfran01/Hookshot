@@ -65,6 +65,11 @@ void dry_marks_begin();   // (at the start of each dry pass: the last targets it
 void draw_stats(int64_t* draws, int64_t* skipped, int64_t* dispatches, int64_t* pipelines);
 void draw_stats2(int64_t* passes, int64_t* mesh, double* pipeline_ms);
 void draw_stats3(int64_t* pending_skips, int64_t* waits, double* wait_ms);
+/// (raiders, T21) play's pipelines since the start (vk_draw.cpp create_cached): compiled by the driver in play (and its time in
+/// them); with the play caches, found in the driver's own disk cache or in ours (mkw_vk_pipelines.bin, what the start read);
+/// without them, a cache hit by the creation feedback (ours or the driver's), or made with no valid feedback
+void play_pipeline_totals(int64_t* compiled, double* compile_ms, int64_t* from_driver, int64_t* from_start, int64_t* hits,
+                          int64_t* unknown);
 /// (hookshot) pipelines linked from stage libraries in the draw, and the libraries asked of the driver for them: had, and cold;
 /// of the cold, those a worker has built since, and the workers' time in them. False: no stage libraries (RX_VK_GPL)
 bool draw_stats4(int64_t* links, double* link_ms, int64_t* lib_hits, int64_t* lib_cold, int64_t* lib_built, double* lib_build_ms);

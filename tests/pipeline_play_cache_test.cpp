@@ -26,7 +26,21 @@ void Sleep(unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(
 using VkResult = int;
 constexpr VkResult VK_SUCCESS = 0, VK_ERROR_UNKNOWN = -13, VK_PIPELINE_COMPILE_REQUIRED = 1000297000;
 constexpr unsigned VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT = 0x100;
-enum { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO = 17 };
+enum { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO = 17, VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO = 1000192000 };
+// (raiders, T21) the pipeline creation feedback, as Vulkan 1.3 has it
+constexpr uint32_t VK_API_VERSION_1_2 = (1u << 22) | (2u << 12), VK_API_VERSION_1_3 = (1u << 22) | (3u << 12);
+constexpr unsigned VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT = 1, VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT = 2;
+struct VkPipelineCreationFeedback {
+    unsigned flags;
+    uint64_t duration;
+};
+struct VkPipelineCreationFeedbackCreateInfo {
+    int sType;
+    const void* pNext;
+    VkPipelineCreationFeedback* pPipelineCreationFeedback;
+    uint32_t pipelineStageCreationFeedbackCount;
+    VkPipelineCreationFeedback* pPipelineStageCreationFeedbacks;
+};
 struct FakeCache {
     std::mutex mu;
     std::set<uint64_t> keys;
@@ -45,6 +59,7 @@ struct VkPipelineCacheCreateInfo {
 struct {
     int device = 1;
     struct { bool pipelineCreationCacheControl = true; } vk13;
+    struct { uint32_t apiVersion = VK_API_VERSION_1_3; } props;
 } dev;
 VkPipelineCache pcache = nullptr;
 std::string pcache_dir, pcache_path;
@@ -130,9 +145,12 @@ std::set<uint64_t> driver;
 std::atomic<uint64_t> block_key{0};   // (a compile of this key waits for release: one under way while a save comes)
 std::atomic<bool> blocked{false}, release{false};
 struct FakeCI {
+    const void* pNext = nullptr;
     unsigned flags = 0;
     uint64_t key = 0;
 };
+std::atomic<int> feedbacks{0};   // (raiders, T21) creates that carried a creation feedback
+bool feedback_valid = true;      // (a driver that fills it in)
 bool has(VkPipelineCache c, uint64_t key) {
     std::lock_guard lk(c->mu);
     return c->keys.count(key) != 0;
@@ -140,6 +158,19 @@ bool has(VkPipelineCache c, uint64_t key) {
 VkResult fake_create(VkPipelineCache c, const FakeCI* ci, VkPipeline* pl) {
     *pl = (VkPipeline)&driver;   // (not a pipeline: the caller must not take it on failure)
     if (!c) std::abort();
+    if (ci->pNext) {   // (raiders, T21) the feedback: a hit when the cache asked or the driver's own has it, before anything below
+        auto* fi = (const VkPipelineCreationFeedbackCreateInfo*)ci->pNext;
+        if (fi->sType != VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO || fi->pNext) std::abort();   // (the caller's chain kept)
+        bool in_driver;
+        {
+            std::lock_guard lk(driver_mu);
+            in_driver = driver.count(ci->key) != 0;
+        }
+        fi->pPipelineCreationFeedback->flags = feedback_valid ? VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT |
+            (has(c, ci->key) || in_driver ? VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT : 0) : 0;
+        fi->pPipelineCreationFeedback->duration = 2500000;   // (2.5 ms)
+        ++feedbacks;
+    }
     if (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) {
         if (has(c, ci->key)) return *pl = &the_pipeline, VK_SUCCESS;
         bool in_driver;
@@ -222,6 +253,7 @@ int run(const std::string& name) {
         pcache = cache_of({1});   // (1: the start's cache alone has it)
         driver = {2};             // (2: the driver's own cache alone)
         CHECK(make(3) == VK_SUCCESS && has(pcache, 3) && compiles == 1);   // (before play: into the start's cache)
+        CHECK(feedbacks == 0 && play_totals.compiled == 0);   // (raiders, T21: before play, nothing counted)
         play_cache_begin();
         PlayCache* g = play_cache.load();
         CHECK(g && g->cache);
@@ -238,6 +270,8 @@ int run(const std::string& name) {
         CHECK(make(6, ask) == VK_SUCCESS && has(g->cache, 6) && !has(pcache, 6));   // (the driver's: into the generation)
         CHECK(make(1, ask) == VK_SUCCESS && g->from_start == 2);   // (the start's cache's: from it)
         CHECK(compiles == 2 && size_of(pcache) == start && keys_of(pcache) == (std::set<uint64_t>{1, 3}));   // (left as it was read)
+        // (raiders, T21) the totals since the start: one compiled in play, two each from the driver's cache and from the start's
+        CHECK(play_totals.compiled == 1 && play_totals.from_driver == 2 && play_totals.from_start == 2 && play_totals.compile_us >= 0);
         play_cache_begin();   // (once)
         CHECK(play_cache.load() == g);
     } else if (name == "save") {
@@ -256,6 +290,7 @@ int run(const std::string& name) {
         CHECK(make(12) == VK_SUCCESS);
         play_cache_save();
         CHECK(file_keys(play_path(2)) == std::set<uint64_t>{12} && file_keys(play_path(1)) == (std::set<uint64_t>{10, 11}));
+        CHECK(play_totals.compiled == 3 && play_totals.from_start == 1);   // (raiders, T21: a save keeps the totals)
         CHECK(keys_of(pcache) == std::set<uint64_t>{1});
     } else if (name == "retry") {
         pcache = cache_of({});
@@ -337,6 +372,16 @@ int run(const std::string& name) {
         CHECK(make(50) == VK_SUCCESS && has(pcache, 50));   // (into the one cache, as before)
         play_cache_save();
         CHECK(!exists(play_path(1)));
+        // (raiders, T21) counted all the same, from the creation feedback: compiled, then a hit; asked only, a hit is still one
+        CHECK(play_totals.compiled == 1 && play_totals.compile_us == 2500 && play_totals.hits == 0);
+        CHECK(make(50) == VK_SUCCESS && play_totals.compiled == 1 && play_totals.hits == 1);
+        CHECK(make(51, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) == VK_PIPELINE_COMPILE_REQUIRED &&
+              play_totals.compiled == 1);
+        feedback_valid = false;
+        CHECK(make(52) == VK_SUCCESS && play_totals.unknown == 1 && play_totals.compiled == 1);
+        dev.props.apiVersion = VK_API_VERSION_1_2;   // (no feedback below Vulkan 1.3: not asked for, not counted)
+        const int asked = feedbacks;
+        CHECK(make(53) == VK_SUCCESS && feedbacks == asked && play_totals.compiled == 1 && play_totals.unknown == 1);
     } else {
         CHECK(false);
     }

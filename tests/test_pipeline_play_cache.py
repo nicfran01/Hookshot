@@ -9,6 +9,9 @@ one nothing has is compiled into the generation; a save writes the generation al
 land is tried again; a save waits for a pipeline being made in the generation it takes away; the next start merges the play files,
 drops another driver's, ignores other names and numbers on from the highest; at 16 they are written into the one file, and kept
 when that write fails; RX_VK_PLAY_CACHE=0 and a device without pipelineCreationCacheControl keep the one cache.
+(raiders, T21) The totals since the start (play_totals: compiled in play, from the driver's cache, from the start's) count the
+same pipelines, and a save keeps them; in play without the play caches they come from the pipeline creation feedback (a
+compile, a cache hit, no valid feedback), which keeps the caller's chain and is not asked for below Vulkan 1.3 or before play.
 
 No Vulkan loader, GPU or game. python -I -B tests/test_pipeline_play_cache.py [--cxx clang++] [--source gpu/vk/vk_draw.cpp]
 """
