@@ -9,3 +9,7 @@
 #
 # Handheld mode, as the Deck is played; every T20 run, and mem-final, ran with it (docs/plans/reports/T20-memory.md).
 HOS_HANDHELD=1
+#
+# Four capture copy helpers in place of the two the Deck's 8 threads get by default: in three runs each on the T17 route,
+# 54.7-56.8 fps and a 1% low of 43.6-45.2 fps, against 50.6-56.2 and 40.3-43.4 (docs/plans/reports/T22-performance.md).
+RX_VK_CAPTURE_THREADS=4
