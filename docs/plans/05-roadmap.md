@@ -56,7 +56,8 @@ flowchart LR
     T21 --> T23
     T22 --> T22a[T22a game speed and cap]
     T22 --> T23
-    T22a --> T23
+    T22a --> T22b[T22b fixed-step loop and cap]
+    T22b --> T23
     T23 --> T24[T24 packaging]
     T24 --> T25[T25 upstream PRs]
 ```
@@ -129,11 +130,12 @@ returns. Owners by namespace: the "Ownership of traced calls" table in `tasks/T1
   criteria); no world, model or character flicker with the stick or the gyro, in the hub or a level (T17c's criteria).
 
 ### M7 · Deck stability and performance  — **Gate 2 (verdict)**
-- **Tasks:** T20, T21, T22, T22a (added after T22's blocker: Raiders' real-time step and the cap), T23.
+- **Tasks:** T20, T21, T22, T22a (added after T22's blocker: Raiders' real-time step and the cap), T22b (added after T22a's blocker: the
+  fixed-step loop, the cap and the Gate 2 verdict), T23.
 - **Exit:** a one-hour session in Gaming Mode with no crash, no `gfx_` timeout in `journalctl -k`, RSS + GPU
   memory ≤ 12.5 GB, the frame rate held at the chosen cap (target 30 fps or better) for 95% of frames in
   `RX_VK_FRAME_LOG`, and no new pipeline compiles on a second visit to an area.
-- **Gate:** below a stable 30 fps at normal game speed after T22 and T22a → record what was tried and decide with the user whether to
+- **Gate:** below a stable 30 fps at normal game speed after T22, T22a and T22b → record what was tried and decide with the user whether to
   continue (upstream performance work may land in the meantime).
 
 ### M8 · Packaging and a Gaming Mode launch
@@ -194,3 +196,7 @@ returns. Owners by namespace: the "Ownership of traced calls" table in `tasks/T1
 - 2026-11-17 (T22 blocker): new task **T22a**. A cap below 60 slows Raiders, whose game time follows frames;
   Hookshot's real-time step is Ocarina's (`reports/BLOCKER-T22-2026-11-17.md`). T22 keeps steps 1-5 (profile,
   threads, hot list, PGO); T22a owns the real-time step, the cap, power and the Gate 2 verdict.
+- 2026-11-20 (T22a blocker): new task **T22b**. Raiders steps a fixed 1/60 s a frame and no factor drives the
+  player's movement, so only a fixed-step loop can keep real time below 60 (`reports/BLOCKER-T22a-2026-11-20.md`,
+  option A). T22a ends at its research (steps 1-3); T22b owns the loop, `HOS_FPS_CAP`, the cap, power and the Gate 2
+  verdict, as a time-boxed spike with stop points.

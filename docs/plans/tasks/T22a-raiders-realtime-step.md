@@ -121,3 +121,5 @@ awk -F, -v cap=<cap ms> 'NR>1{n++; if($3>cap)o++} END{printf "%.1f%% of %d frame
 
 ## Change log
 - 2026-11-17: first version, split from T22 step 6 (`reports/BLOCKER-T22-2026-11-17.md`, option A).
+- 2026-11-20: ended at step 3 (`reports/BLOCKER-T22a-2026-11-20.md`): Raiders steps a fixed 1/60 s a frame. The
+  fixed-step loop (mechanism c) and steps 4-7 moved to T22b.
