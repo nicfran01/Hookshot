@@ -85,6 +85,11 @@ def main():
     source = (args.source / "host/nn_vi.c").read_text(encoding="utf-8")
     helper = block(source, "static void present_trace(") if "static void present_trace(" in source else ""
     actual = block(source, "void hos_vi_native_presented(")
+    # (raiders, T22b) the pacing's period (HOS_FPS_CAP unset: the display's) and Raiders' time log, when the present has them
+    if "frame_period()" in actual:
+        helper = "static int64_t frame_period(void) { return 1000000000LL / fps_max() * present_interval; }\n" + helper
+    if "raiders_time_presented(now)" in actual:
+        helper = "void raiders_time_presented(int64_t now) { (void)now; }\n" + helper
     states = []
     with tempfile.TemporaryDirectory(prefix="present-trace-") as tmp:
         folder = Path(tmp)

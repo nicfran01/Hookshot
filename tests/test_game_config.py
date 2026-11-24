@@ -24,7 +24,8 @@ import game  # noqa: E402
 FIELDS = {"ID": str, "TITLE": str, "PROGRAM_ID": int, "BUILDS": dict, "MODULES": tuple, "SDK": str, "LANGUAGES": list,
           "ROMFS_MIN_FILES": (int, type(None)), "ROMFS_MIN_BYTES": (int, type(None)), "ZS_DICTIONARY": (str, type(None)),
           "DATA_DIR": str, "EXE": str, "LIFT_PATCHES": (str, type(None)), "SKIP_PROGRAMS": tuple,
-          "VISUAL_WORKAROUNDS": (tuple, type(None)), "PERF_FILES": tuple}
+          "VISUAL_WORKAROUNDS": (tuple, type(None)), "PERF_FILES": tuple,
+          "TIME_HOOKS": (dict, type(None))}
 OOT, RAIDERS = 0x0400486024DEC000, 0x0400380020056000
 OOT_BUILD, RAIDERS_BUILD = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348", "abb30e2fb1cdf3bf618a0da346b6e4274ea1e4f5"
 

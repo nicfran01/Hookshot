@@ -127,6 +127,8 @@ case-sensitive, and an unknown one is ignored.
 | `HOS_SAMPLE_ALL=<file>` | Every game and renderer thread every 2 ms while `<file>.go` exists (needs `HOS_PROFILE`); `scripts/crit.py`, `scripts/vkprof.py` and `scripts/hotlist.py` read it (on Linux with `RX_MAPS=<game folder>`: they name frames from its `hookshot` and `hookshot_vk.so`) |
 | `HOS_THREAD_TIMES=<seconds>` | Every interval, the threads that used over 5% of a core |
 | `HOS_FPS_LOG` (set), `HOS_PRESENT_TRACE=<csv>` | The game's frame limiter, VRR flags and nominal rate every 300 presents; a CSV line per game present |
+| `HOS_FPS_CAP=<30..59>` | (raiders) A frame cap below 60: presents paced to that rate, the vsync event still at 60. Raiders only; out of range or another game, no cap (`host/nn_vi.c`). Raiders steps 1/60 s a frame, so the game then runs at cap / 60 speed |
+| `HOS_RAIDERS_TIME_LOG=1` | (raiders) Every 300 presents: the module clock against wall time (`(<x> of wall time, <fps> fps)`): the game's speed (`host/raiders_time.c`) |
 | `RX_VK_FRAME_LOG=<csv>` | A CSV line per present: frame, seconds, frame time in ms |
 | `RX_VK_PASS_TIMING=1` or `2` | GPU time per pass (2: per program too), logged every 600 presents |
 | `RX_VK_SLOW_LOG=<ms>` | The replay's times for each frame that took longer than this |

@@ -25,6 +25,10 @@ LIFT_PATCHES = "games.raiders.patches"   # (T06: its hooks do nothing until a pa
 SKIP_PROGRAMS = ("cffdbb02c4dfbd39",)
 VISUAL_WORKAROUNDS = None            # (T07: off)
 PERF_FILES = ("hot_funcs.txt", "hot_order.txt", "raiders_pieces.prof")   # (T22: looked for in work/, all optional)
+# (T22b) Where host/raiders_time.c reads Raiders' game time (HOS_RAIDERS_TIME_LOG), for the build named: the clock reads in
+# sead's framework frame and in the module system's update (the same numbers are in the C file: tests/test_raiders_time.py)
+TIME_HOOKS = {"build": "abb30e2fb1cdf3bf618a0da346b6e4274ea1e4f5", "framework_clock_lr": 0x831d77a4,
+              "modules_clock_lr": 0x83dcb3c8}
 # (T21) The shipped pipeline state list: merged from the user's own play (nx2/pipeline_states.py --out work/pipeline_states.bin
 # <lists>...) and kept in the work folder, never in git. Not upstream's assets/pipeline_states.bin.xz, which is Ocarina's
 STATE_LIST = ("work", "pipeline_states.bin")

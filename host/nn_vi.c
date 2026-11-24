@@ -124,6 +124,27 @@ static int fps_max(void) {
     }
     return v;
 }
+/* (raiders, T22b) HOS_FPS_CAP=<30-59>: a true frame cap below 60, for Raiders. The native window's acquire and present are
+   paced to 1 / cap; the vsync thread stays at fps_max(), because the game's own wait (f_831d8460) looks for 60ths. Raiders
+   steps a fixed 1/60 s a frame, so under the cap it runs at cap / 60 speed (docs/plans/reports/BLOCKER-T22b-2026-11-23.md).
+   Unset, out of range or another game: 0, no cap (Ocarina unchanged) */
+static int fps_cap(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("HOS_FPS_CAP");
+        const int want = e ? atoi(e) : 0;
+        v = want >= 30 && want <= 59 && hos_game_is("raiders") ? want : 0;
+        if (v) hos_log("vi: frame cap %d fps (HOS_FPS_CAP): the window's acquire and present paced to it, vsync at %d", v, fps_max());
+        else if (e) hos_log("vi: HOS_FPS_CAP=%s ignored (30-59, Raiders only)", e);
+    }
+    return v;
+}
+/* (raiders, T22b) the time between presents the pacing holds: the display's interval(s) at fps_max(), or 1 / HOS_FPS_CAP when
+   that is longer */
+static int64_t frame_period(void) {
+    const int64_t game = 1000000000LL / fps_max() * present_interval, cap = fps_cap() ? 1000000000LL / fps_cap() : 0;
+    return cap > game ? cap : game;
+}
 static int64_t next_frame_at, window_start, frames_in_window;
 static volatile LONG64 presents;
 int hos_vi_native_interval(Ctx *c, int requested) {
@@ -434,8 +455,10 @@ void hos_vi_native_presented(void) {
         if (ms < 0) ms = getenv("HOS_FRAME_SLEEP_MS") ? atoi(getenv("HOS_FRAME_SLEEP_MS")) : 0;
         if (ms) hos_sleep_ns(ms * 1000000LL);
     }
-    const int64_t period = 1000000000LL / fps_max() * present_interval, now = hos_now_ns();
+    const int64_t period = frame_period(), now = hos_now_ns();   /* (raiders, T22b) HOS_FPS_CAP */
     realtime_step(now);
+    void raiders_time_presented(int64_t now);   /* (raiders, T22b) host/raiders_time.c: Raiders' time log, by its build id */
+    raiders_time_presented(now);
     /* (behind by more than a frame: the next one is paced from now, with no burst to catch up) */
     next_frame_at = next_frame_at && now - next_frame_at < period ? next_frame_at + period : now + period;
     {   /* (the display queue: this frame is shown one interval after the last, or now when the display waits) */

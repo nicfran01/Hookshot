@@ -1031,6 +1031,8 @@ HLE(_ZN2nn2os13GetSystemTickEv) {
     static int oot = -1;
     if (oot < 0) oot = hos_game_is("oot");
     if (oot && c->x[30] == 0x8348c770) hos_gfx_module = c->x[19];
+    void raiders_time_clock_read(Ctx *c);   /* (raiders, T22b) host/raiders_time.c: Raiders' frame objects, by its build id */
+    raiders_time_clock_read(c);
     RET(hos_ticks());
 }
 HLE(_ZN2nn2os22GetSystemTickFrequencyEv) { RET(HOS_TICK_HZ); }
