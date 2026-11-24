@@ -1,6 +1,6 @@
 # T23 · Deck stability: GPU hangs, long sessions, suspend and resume
 
-**Milestone:** M7 (exit) · **Depends on:** T20, T21, T22 · **Machine:** the user plays at the Deck; Mac for
+**Milestone:** M7 (exit) · **Depends on:** T20, T21, T22, T22c (and so T22d, the Longshot sync) · **Machine:** the user plays at the Deck; Mac for
 analysis
 
 ## Context
@@ -62,7 +62,10 @@ tail -1 work/runs/soakB/exit_status                                             
 ```
 User confirmation: one hour in Gaming Mode without a crash; suspend and resume returns to a working game.
 This is the M7 exit together with T22c's frame-rate criterion (M7's revised clause: 60 uncapped where held, else
-fps ÷ 60 speed; `05-roadmap.md`, 2026-11-23).
+fps ÷ 60 speed; "held" is T22c's held-60 check, not a p95; `05-roadmap.md`, 2026-11-23). Session A's frame log, if
+taken, is read with the same check and reported, not judged here. File and script names are as T22d leaves them
+(`hookshot_log.txt` becomes `longshot_log.txt` if the rename is taken; `docs/development.md` moves to
+`gpu/vk/switches.def` and `docs/dev/`).
 
 ## Report
 `docs/plans/reports/M7-stability.md`: the three sessions' results, each failure with cause and fix or
@@ -70,3 +73,5 @@ workaround, switches added to `deck_env.txt` with the reason, remaining known is
 
 ## Change log
 - 2026-11-23 (`reports/BLOCKER-T22b-2026-11-23.md`): the frame-rate criterion is T22c's, not T22's; T23 follows T22c.
+- 2026-11-23 (`reports/BLOCKER-T22c-2026-11-23.md`): T22c's criterion is now the held-60 check; T23 runs on the
+  Longshot-synced code (T22d), so its names follow T22d's report.

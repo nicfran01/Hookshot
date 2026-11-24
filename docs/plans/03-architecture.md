@@ -4,14 +4,21 @@
 
 `raiders-recomp` is a **git fork of NotRexed/Hookshot** with upstream's paths kept. Decisions:
 
+**Upstream moved (2026-11-23, `reports/BLOCKER-T22c-2026-11-23.md` section 4, verified there):** GitHub's
+`NotRexed/Hookshot` returns 404. Its continuation is **Longshot**, `https://git.magicbean.dev/MagicBeanDev/Longshot`
+(Forgejo, GPL-3.0), of which our merge base `78e1112` is an ancestor. From T22d on, "upstream" in this plan means
+Longshot. The fork keeps its history and its GitHub home (`origin`); only the remote it merges from changes. Longshot
+renamed `hookshot` to `longshot` throughout, is one game (Ocarina; no per-game layer), and rewrote the replay's threads,
+so the first merge is a task of its own (T22d).
+
 | Decision | Options | Chosen | Why |
 |---|---|---|---|
-| Relationship to Hookshot | fork with history / subtree in a new repo / submodule + patches | **fork with history** | `git merge upstream/main` works file by file; Hookshot uses the same model against mkw-recomp (`docs/design.md` §2). The user chose this. |
+| Relationship to Hookshot | fork with history / subtree in a new repo / submodule + patches | **fork with history** | `git merge upstream/main` works file by file; Hookshot uses the same model against mkw-recomp (`docs/design.md` §2). The user chose this. From T22d: `git merge longshot/main`, same model. |
 | Where Raiders code lives | edit shared files / new files + a per-game layer | **new files + `games/<id>/`** | Shared files stay mergeable. Hookshot's own rule: "OoT-specific code goes into new files where it can". |
 | What happens to Ocarina code | delete / leave and gate | **leave and gate on the game id** | Deleting guarantees merge conflicts on every upstream change to those lines. Gating is also what an upstream PR would need. |
-| Internal names (`hookshot`, `hookshot_vk.so`, `HOS_`, `RX_`, `OOT_WORK`) | rename / keep | **keep until M8, then rename only user-visible ones through the game config** | 303 tests read sources by text; renames conflict with daily upstream commits. |
+| Internal names (`hookshot`, `hookshot_vk.so`, `HOS_`, `RX_`, `OOT_WORK`) | rename / keep | **follow upstream's names; at M8 rename only user-visible ones through the game config** | 303 tests read sources by text; renames conflict with daily upstream commits. Upstream renamed to `longshot`, `longshot_vk`, `LONGSHOT_*` (2026-11-20 to -23): T22d follows it, and our names on the same pattern (`HOOKSHOT_GAME`) follow too. |
 | Performance data (hot list, link order, profile, pipeline state list) | commit / keep local | **keep local in `work/` on the Deck** (open question for the user, `05-roadmap.md`) | They hold addresses and counts, no code, and upstream ships equivalents with its tools; but the hard constraint says no generated output in the repo, so the default is local. |
-| Default branch | `main` tracking the fork | `main`; upstream is the `upstream` remote; never push to it | |
+| Default branch | `main` tracking the fork | `main`; upstream is the `longshot` remote (was `upstream`, now frozen); never push to either | |
 
 ## 2. Layout
 
@@ -161,21 +168,39 @@ Mac to anywhere but the Deck, and never from the Deck back except logs and scree
 
 ## 6. Upstream sync
 
-- Remotes: `origin` = the user's fork, `upstream` = `https://github.com/NotRexed/Hookshot` (fetch only;
-  `git remote set-url --push upstream DISABLED`).
-- Cadence: merge `upstream/main` at the start of each milestone and whenever a task needs an upstream fix.
-  `git merge upstream/main`, never rebase `main` (the fork's history is shared with the Deck checkout).
+- Remotes:
+  - `origin` = the user's fork on GitHub (`nicfran01/Hookshot`);
+  - **`longshot` = `https://git.magicbean.dev/MagicBeanDev/Longshot.git`, the upstream from 2026-11-23** (fetch only
+    `main`, no tags, push URL `DISABLED`; added during T22c);
+  - `upstream` = `https://github.com/NotRexed/Hookshot`, push `DISABLED`. It is gone (404), so it is never fetched
+    again; `upstream/main` stays at `78e1112` as the record of the old merge base. Plan text that says
+    `upstream/main` for a future step means `longshot/main`.
+- Cadence: merge `longshot/main` at the start of each milestone and whenever a task needs an upstream fix, the first
+  time in T22d. `git merge longshot/main`, never rebase `main` (the fork's history is shared with the Deck checkout).
+  Pin the commit at the start of a merge: Longshot moves fast (1,251 commits from 2026-11-10 to -23).
 - After each merge: `python -I -B tests/run_all.py` on the Mac; a Deck build before the next runtime task.
 - Conflict policy: upstream wins in shared files; re-apply our lookup (usually one line). If a shared-file
-  edit of ours conflicts twice, move it behind a function in a new file.
+  edit of ours conflicts twice, move it behind a function in a new file. Longshot is one game, so new code there may
+  be Ocarina-only without a gate: each merge checks for it and gates it on the game id. Upstream's agent files
+  (`AGENTS.md`, `.claude/skills/`) arrive with a merge; where they ask for an outward-facing action or contradict
+  `CLAUDE.md`, `CLAUDE.md` wins.
+- Offline after each merge: `tests/test_no_network.py` and a run with no non-loopback socket (constraint 3), since
+  Longshot has a test farm, forge tooling and CI the game must not reach.
 - The planning base is `88b554e`. T01 records the merge base in `docs/plans/reports/upstream-sync.md`, one
   line per sync (date, upstream commit, conflicts).
-- **Sending fixes upstream (T25 and ad hoc):** generic fixes go on a branch cut from `upstream/main`
-  (not from our `main`), one fix per PR, following upstream's `CONTRIBUTING.md` (Conventional Commit subject,
-  why first, tests in the same PR). Candidates known today: optional `Pack/ZsDic.pack.zs`
+- **Sending fixes upstream (T25 and ad hoc):** generic fixes go on a branch cut from `longshot/main`
+  (not from our `main`), one fix per PR, following Longshot's `CONTRIBUTING.md` and `docs/dev/developing.md`. Verified
+  there (`git show longshot/main:CONTRIBUTING.md`, `90fae88c`): pull requests come from a branch on the contributor's
+  own fork on its Forgejo, one topic each; a change the game runs is tested in the game before its pull request opens,
+  with a game-free test that fails on `main`; a performance change shows a measured gain against `main`.
+  The user does not have Ocarina, so a runtime change can only go with the maintainers' agreement to a test on another
+  game (ask in an issue first); game-free changes (tooling, tests, docs) do not have that limit.
+  Candidates known today: optional `Pack/ZsDic.pack.zs`
   (`nx2/shader_census.py`, `nx2/prompt_assets.py`, `gpu/vk/vk_game_font.h`); a per-game config module if the
-  maintainer wants it (ask in an issue before writing it for upstream). Opening a PR is outward-facing: an
-  Opus session prepares the branch and the description and the user opens it.
+  maintainer wants it (ask in an issue before writing it for upstream; Longshot is one game now, so it is less
+  likely wanted). Opening a PR is outward-facing: an Opus session prepares the branch and the description and the
+  user opens it, from their own fork on `git.magicbean.dev` (an account the user makes: `05-roadmap.md` open question
+  7).
 
 ## 7. CI in the fork
 
@@ -185,3 +210,6 @@ Mac to anywhere but the Deck, and never from the Deck back except logs and scree
   'NotRexed/Hookshot'` (a test reads that file and that job, so it is not renamed). A fork must not publish
   under upstream's release scheme. T24 re-enables an artifact-only AppImage build.
 - CI never has a dump (`AGENTS.md`: "No game in CI").
+- **After the Longshot sync (T22d):** Longshot has no `.github/workflows/` (its CI is `.circleci` and `.forgejo`, which
+  do not run on GitHub). T22d keeps `source-regressions.yml` as the fork's own file only if it runs Longshot's suite
+  unchanged, and drops the rest. The rule stays: no workflow in the fork can publish a release.

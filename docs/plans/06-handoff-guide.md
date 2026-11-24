@@ -49,11 +49,14 @@ trigger, for example: `Trigger: M4 report lists program keys with dropped geomet
 **Upstream merge**
 
 ```text
-Merge upstream Hookshot into main following docs/plans/03-architecture.md §6. Fetch upstream, merge
-upstream/main, resolve conflicts with "upstream wins, re-apply our game-config lookup", run
-python -I -B tests/run_all.py, and append one line to docs/plans/reports/upstream-sync.md (date, upstream
+Merge upstream (Longshot, the remote `longshot`) into main following docs/plans/03-architecture.md §6. Fetch
+longshot, merge longshot/main, resolve conflicts with "upstream wins, re-apply our game-config lookup and gates",
+run python -I -B tests/run_all.py, and append one line to docs/plans/reports/upstream-sync.md (date, upstream
 commit, files that conflicted). Show me the conflict list before committing the merge. Do not push.
 ```
+
+The first merge from Longshot is task T22d (`tasks/T22d-longshot-sync.md`), not this prompt: it carries the rename and
+re-applies our replay fixes. This prompt is for the merges after it.
 
 **Triage of a failed Deck run**
 

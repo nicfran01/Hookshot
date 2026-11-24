@@ -97,7 +97,8 @@ Two go/no-go gates are therefore built into the roadmap:
   CPU-bound on desktop CPUs; a Deck at 30 fps is the realistic target, and anything below a stable 30 fps in
   normal play after M7 is a no-go for "playable". (Revised 2026-11-23: Raiders steps a fixed 1/60 s a frame, so a
   cap below 60 slows it. Gate 2 now reads "60 uncapped where held, else fps ÷ 60 speed", with the user deciding if 60
-  is not held: `05-roadmap.md` M7.)
+  is not held: `05-roadmap.md` M7. "Held" is T22c's held-60 check, every 10 s window at 59.0 fps or more and the game
+  within 2% of its own speed, since a held 60 already measures p95 20.5-21.0 ms: `tasks/T22c-raiders-sixty-fps.md`.)
 
 ## Risks, ranked by likelihood × impact
 
@@ -110,7 +111,7 @@ Two go/no-go gates are therefore built into the roadmap:
 | 5 | **Shader translation gaps.** Geometry stages are dropped by `gpu/vk/vk_shader.cpp:2087`; 160 unique Raiders programs have one. Unknown lowering failure rate for Raiders' 26,960 stages. | Medium | Medium | T12 translates every stage offline on the Deck before the first frame is attempted; T14 adds geometry support only if a runtime log shows such programs are drawn. |
 | 6 | **NVN2 or service calls no Hookshot game has made.** 325 NVN names not implemented by name; 279 stubbed imports. | High | Low-Medium | Expected work, sized into T09-T11. Unimplemented procs log their first call (`host/PROVENANCE.md`). |
 | 7 | **Boot depends on online services.** NPLN, Pia and account-token calls are linked in; the title flow may wait on them. | Medium | Medium | Hookshot already answers these offline for its game (`docs/design.md` §9 "Offline answers"); T10 extends to `nn::ldn`, `nn::nfp`, `nn::friends`. |
-| 8 | **Upstream churn.** Hookshot merged PR #1447 on the planning day; shared-file edits will conflict. | High | Low | New-files rule, weekly `git merge upstream/main`, generic fixes upstreamed (T25). |
+| 8 | **Upstream churn.** Hookshot merged PR #1447 on the planning day; shared-file edits will conflict. (2026-11-23: GitHub's Hookshot is gone; it continues as Longshot, renamed, one game, replay rewritten, 97 conflict hunks behind.) | High | Medium | New-files rule, a merge at each milestone (from Longshot: T22d), generic fixes upstreamed (T25). |
 | 9 | **Slow test loop.** The game cannot run on the Mac; every runtime check needs the Deck; a few hours a week. | High | Medium | T03 sets up SSH-driven build/run/fetch scripts so an Opus session on the Mac can run acceptance commands on the Deck. |
 | 10 | **Version drift.** A later game update changes the build id. | Low | Low | One pin in `games/raiders/game.py`; address-based hooks are gated on the build id. |
 

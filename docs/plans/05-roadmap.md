@@ -58,6 +58,8 @@ flowchart LR
     T22 --> T23
     T22a --> T22b[T22b fixed-step loop and cap]
     T22b --> T22c[T22c hold 60 fps]
+    T22c -.->|after step 1| T22d[T22d sync with Longshot]
+    T22d -->|steps 2-7| T22c
     T22c --> T23
     T23 --> T24[T24 packaging]
     T24 --> T25[T25 upstream PRs]
@@ -133,14 +135,17 @@ returns. Owners by namespace: the "Ownership of traced calls" table in `tasks/T1
 ### M7 · Deck stability and performance  — **Gate 2 (verdict)**
 - **Tasks:** T20, T21, T22, T22a (added after T22's blocker: Raiders' real-time step and the cap), T22b (added after T22a's blocker: the
   fixed-step loop and a true cap; it ended at a stop point), T22c (added after T22b's blocker: hold 60 fps, power and the
-  Gate 2 verdict), T23.
+  Gate 2 verdict), T22d (added after T22c's blocker: the upstream sync with Longshot, between T22c's step 1 and its
+  steps 2-7), T23.
 - **Exit:** a one-hour session in Gaming Mode with no crash, no `gfx_` timeout in `journalctl -k`, RSS + GPU
   memory ≤ 12.5 GB, the frame-rate clause below, and no new pipeline compiles on a second visit to an area.
 - **Frame-rate clause** (revised 2026-11-23): Raiders steps a fixed 1/60 s a frame, so its speed is fps ÷ 60 and a cap
   below 60 slows it (T22a, T22b). The clause is read as **60 uncapped where held, else fps ÷ 60 speed**:
-  - **held:** uncapped, p95 of frame times under 16.7 ms in `RX_VK_FRAME_LOG` (95% of frames within a 60 fps frame) on
-    the T17 route, from 90 s, in each of three runs; the game then runs at its own speed (`HOS_RAIDERS_TIME_LOG`: 0.95 of
-    wall time or more in every window);
+  - **held:** uncapped, T22c's **held-60 check** passed on the T17 route in each of three runs. From 90 s: every
+    complete 10 s window of `RX_VK_FRAME_LOG` has 590 frames or more (59.0 fps); every `HOS_RAIDERS_TIME_LOG` window
+    from the 20th is at 0.98 of wall time or more (the game within 2% of its own speed); p99 of frame times is under
+    25 ms. p95 is reported, not judged: a held 60 already measures 20.5-21.0 ms, because presents land on the 60 Hz grid
+    with about ±2 ms of jitter (revised again 2026-11-23, `reports/BLOCKER-T22c-2026-11-23.md`);
   - **not held:** the report states the fps and the speed it gives (fps ÷ 60, measured with `HOS_RAIDERS_TIME_LOG`), in
     the hub and a level. A cap below 60 (`HOS_FPS_CAP`) is a switch for the user, never a default, and is not counted as
     holding the clause.
@@ -156,7 +161,8 @@ returns. Owners by namespace: the "Ownership of traced calls" table in `tasks/T1
 
 ## Standing activities
 
-- **Upstream merge** at the start of every milestone (`03-architecture.md` §6).
+- **Upstream merge** at the start of every milestone (`03-architecture.md` §6). Upstream is Longshot
+  (`longshot/main`) from T22d on; GitHub's Hookshot is gone.
 - **Reports** live in `docs/plans/reports/` (names, counts, timings, decisions; never game data, never
   screenshots).
 - **Plan revisions:** when a blocker report changes the plan, the planner (this role) edits the affected task
@@ -172,9 +178,14 @@ returns. Owners by namespace: the "Ownership of traced calls" table in `tasks/T1
    not code. Keep them local (default, strictest reading of the constraint) or commit them so a fresh clone
    builds fast?
 4. **Renaming:** is it acceptable that binaries and switches keep upstream's names (`hookshot`, `HOS_`,
-   `RX_`) internally, with only the window title, data folder and AppImage named for this project?
+   `RX_`) internally, with only the window title, data folder and AppImage named for this project? (2026-11-23:
+   upstream itself renamed `hookshot` to `longshot`; T22d follows it, keeping the rule "upstream's internal names".)
 5. **Console comparison:** can you provide console screenshots or footage of the title screen and first area
    for the accuracy checks in T13 and T17? (They stay on your machines.)
+6. **Before T22d:** merge `task/T22c-raiders-sixty-fps` (T22, T22a, T22b, T22c so far) into `main`? At planning time it
+   is a fast-forward. T22d branches from `main` and merges Longshot there.
+7. **Longshot account (T25):** Longshot takes pull requests only from a branch on a fork on its own Forgejo
+   (`git.magicbean.dev`), so sending fixes needs an account and a fork there. Will you make them?
 
 ## Change log
 
@@ -220,3 +231,20 @@ returns. Owners by namespace: the "Ownership of traced calls" table in `tasks/T1
   runs at 0.75-0.9 speed. It is now "60 uncapped where held, else fps ÷ 60 speed", and the gate asks the user to decide
   if 60 is not held. T23 now follows T22c, and its frame-rate reference is T22c's. Also `00-overview.md` (Gate 2),
   `tasks/T22b-raiders-fixed-step.md` (change log), `tasks/T23-stability-soak.md` and `tasks/README.md`.
+- 2026-11-23 (T22c blocker, `reports/BLOCKER-T22c-2026-11-23.md`): **M7's frame-rate clause revised again**, and new
+  task **T22d** (upstream sync with Longshot). T22c's step 1 found that a scene held at 60 (the gear menu: 59.9 fps,
+  speed 0.999, work under 12 ms) already has p95 20.5-21.0 ms: presents land on the 60 Hz grid with about ±2 ms of
+  jitter, not from the host's pacing or the swapchain. So "p95 under 16.7 ms" cannot be met even when 60 holds. "Held"
+  is now T22c's held-60 check (every 10 s window at 59.0 fps or more, every time-log window at 0.98 of wall time or
+  more, p99 under 25 ms), the report's option 1 with its bars of 59.5 fps and 0.99 loosened after the planning session
+  ran them on session 1's runs: a held-60 floor run (`c60-win-fifo`) has a 594-frame window and the floor's slowest
+  time-log window is 0.992; the baseline fails at 513-523 frames and 0.848-0.859. A display-time frame log (option 2)
+  is an open item in T22c; pacing presents to their slots (option 3) is not taken. GitHub's `NotRexed/Hookshot` is
+  gone; its continuation Longshot is 1,251 commits ahead with fixes for T22c's leads and a rewritten replay (97 conflict
+  hunks in 40 files, a full rename). T22d merges it between T22c's step 1 and its steps 2-7, so the leads are not
+  written twice; it has a stop rule falling back to cherry-picks on `78e1112`. Lead 1 (`collect_in`, Longshot's
+  `316f9319`) was measured early: collection 42% cheaper, no frame gain, reverted; it returns with the sync. T22c's step
+  order, keep rule (a lead's own cost, the frame not worse, interleaved A/B) and leads (the render thread replaces
+  `RX_VK_ASYNC=1`) follow. Also `00-overview.md` (Gate 2, risk 8), `03-architecture.md` §1, §6, §7,
+  `06-handoff-guide.md` §3, `reports/upstream-sync.md` (plan text), `tasks/T23-stability-soak.md`,
+  `tasks/T25-upstream-prs.md` (Longshot as the target) and `tasks/README.md`; open questions 6 and 7 added.

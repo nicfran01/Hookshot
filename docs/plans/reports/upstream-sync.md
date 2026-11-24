@@ -1,12 +1,21 @@
 # Upstream sync log
 
-One line per merge of `upstream/main` (`https://github.com/NotRexed/Hookshot`) into the fork
-(`03-architecture.md` §6). After each merge: `python -I -B tests/run_all.py` on the Mac, and a Deck build before
-the next runtime task.
+One line per merge of upstream into the fork (`03-architecture.md` §6): `upstream/main`
+(`https://github.com/NotRexed/Hookshot`) until 2026-11-23, then `longshot/main`
+(`https://git.magicbean.dev/MagicBeanDev/Longshot`), the first time in T22d. After each merge:
+`python -I -B tests/run_all.py` on the Mac, and a Deck build before the next runtime task.
+
+**Upstream moved (2026-11-23).** GitHub's `NotRexed/Hookshot` returns 404 and `git fetch upstream` fails; the local
+`upstream/main` stays at `78e1112`. Longshot, Hookshot's continuation, has `78e1112` as an ancestor and was 1,251
+commits ahead at `90fae88c` (2026-11-23). It is fetched as the remote `longshot` (`main` only, no tags, push URL
+`DISABLED`). All verified in `BLOCKER-T22c-2026-11-23.md` section 4. No merge from it has been made yet: the table's
+next line is T22d's.
 
 | Date | Upstream commit | Conflicts |
 |---|---|---|
 | 2026-11-10 | `78e1112d70d8124a8009d67a97a126ef31390b8b` (`upstream/main` as fetched; merge of upstream PR #1910) | initial |
+
+From T22d on, the "Upstream commit" column names the pinned `longshot/main` commit.
 
 ## Bases (T01)
 
