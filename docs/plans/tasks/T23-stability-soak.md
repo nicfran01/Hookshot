@@ -61,8 +61,12 @@ tail -1 work/runs/soakB/exit_status                                             
 #   memory: last-ten-minutes mean RSS within 3% of first-ten-minutes mean (after the first area is loaded)
 ```
 User confirmation: one hour in Gaming Mode without a crash; suspend and resume returns to a working game.
-This is the M7 exit together with T22's frame-rate criterion.
+This is the M7 exit together with T22c's frame-rate criterion (M7's revised clause: 60 uncapped where held, else
+fps ÷ 60 speed; `05-roadmap.md`, 2026-11-23).
 
 ## Report
 `docs/plans/reports/M7-stability.md`: the three sessions' results, each failure with cause and fix or
 workaround, switches added to `deck_env.txt` with the reason, remaining known issues for the README.
+
+## Change log
+- 2026-11-23 (`reports/BLOCKER-T22b-2026-11-23.md`): the frame-rate criterion is T22c's, not T22's; T23 follows T22c.

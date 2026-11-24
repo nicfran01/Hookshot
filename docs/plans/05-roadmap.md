@@ -57,7 +57,8 @@ flowchart LR
     T22 --> T22a[T22a game speed and cap]
     T22 --> T23
     T22a --> T22b[T22b fixed-step loop and cap]
-    T22b --> T23
+    T22b --> T22c[T22c hold 60 fps]
+    T22c --> T23
     T23 --> T24[T24 packaging]
     T24 --> T25[T25 upstream PRs]
 ```
@@ -131,12 +132,20 @@ returns. Owners by namespace: the "Ownership of traced calls" table in `tasks/T1
 
 ### M7 · Deck stability and performance  — **Gate 2 (verdict)**
 - **Tasks:** T20, T21, T22, T22a (added after T22's blocker: Raiders' real-time step and the cap), T22b (added after T22a's blocker: the
-  fixed-step loop, the cap and the Gate 2 verdict), T23.
+  fixed-step loop and a true cap; it ended at a stop point), T22c (added after T22b's blocker: hold 60 fps, power and the
+  Gate 2 verdict), T23.
 - **Exit:** a one-hour session in Gaming Mode with no crash, no `gfx_` timeout in `journalctl -k`, RSS + GPU
-  memory ≤ 12.5 GB, the frame rate held at the chosen cap (target 30 fps or better) for 95% of frames in
-  `RX_VK_FRAME_LOG`, and no new pipeline compiles on a second visit to an area.
-- **Gate:** below a stable 30 fps at normal game speed after T22, T22a and T22b → record what was tried and decide with the user whether to
-  continue (upstream performance work may land in the meantime).
+  memory ≤ 12.5 GB, the frame-rate clause below, and no new pipeline compiles on a second visit to an area.
+- **Frame-rate clause** (revised 2026-11-23): Raiders steps a fixed 1/60 s a frame, so its speed is fps ÷ 60 and a cap
+  below 60 slows it (T22a, T22b). The clause is read as **60 uncapped where held, else fps ÷ 60 speed**:
+  - **held:** uncapped, p95 of frame times under 16.7 ms in `RX_VK_FRAME_LOG` (95% of frames within a 60 fps frame) on
+    the T17 route, from 90 s, in each of three runs; the game then runs at its own speed (`HOS_RAIDERS_TIME_LOG`: 0.95 of
+    wall time or more in every window);
+  - **not held:** the report states the fps and the speed it gives (fps ÷ 60, measured with `HOS_RAIDERS_TIME_LOG`), in
+    the hub and a level. A cap below 60 (`HOS_FPS_CAP`) is a switch for the user, never a default, and is not counted as
+    holding the clause.
+- **Gate:** 60 not held after T22c → record the fps, the speed and what was tried, and decide with the user: accept fps
+  ÷ 60 speed as playable, continue (T22b's parked option A, or upstream performance work landing meanwhile), or stop.
 
 ### M8 · Packaging and a Gaming Mode launch
 - **Tasks:** T24, T25.
@@ -200,3 +209,14 @@ returns. Owners by namespace: the "Ownership of traced calls" table in `tasks/T1
   player's movement, so only a fixed-step loop can keep real time below 60 (`reports/BLOCKER-T22a-2026-11-20.md`,
   option A). T22a ends at its research (steps 1-3); T22b owns the loop, `HOS_FPS_CAP`, the cap, power and the Gate 2
   verdict, as a time-boxed spike with stop points.
+- 2026-11-23 (T22b blocker): new task **T22c** (hold 60 fps), and M7's frame-rate clause revised. The fixed-step loop
+  keeps game time but breaks the picture: the update stage records GPU commands, and two updates before a draw drop the
+  game's uniform-buffer updates from about 1,334 to 53 a frame (`reports/BLOCKER-T22b-2026-11-23.md`). By the user's
+  choice ("B now, then C"), T22b ends at step 2 with option B committed (`22f152b`: `HOS_FPS_CAP`, `HOS_RAIDERS_TIME_LOG`);
+  the loop is parked outside git as option A. T22c is option C: cut the replay's CPU cost to p95 under 16.7 ms on the T17
+  route, from T22's leads (the driver, `collect_in`, descriptors, the level problem, `RX_VK_ASYNC=1`'s hang), and takes
+  T22b's steps 6-8 (gamescope, power, Gate 2). The clause "held at the chosen cap (target 30 fps or better)" no longer
+  fits: a 30 cap halves Raiders' speed, and uncapped it is already met at 30 (0.3% of frames over 33.4 ms) while the game
+  runs at 0.75-0.9 speed. It is now "60 uncapped where held, else fps ÷ 60 speed", and the gate asks the user to decide
+  if 60 is not held. T23 now follows T22c, and its frame-rate reference is T22c's. Also `00-overview.md` (Gate 2),
+  `tasks/T22b-raiders-fixed-step.md` (change log), `tasks/T23-stability-soak.md` and `tasks/README.md`.

@@ -201,3 +201,13 @@ grep -ci "device lost" work/runs/cap-final/hookshot_log.txt   # 0
 ## Change log
 - 2026-11-20: first version, from T22a's blocker (`reports/BLOCKER-T22a-2026-11-20.md`, option A). T22a's steps 3(c)
   and 4-7 move here.
+- 2026-11-23: **ended at step 2's stop point** (`reports/BLOCKER-T22b-2026-11-23.md`). The loop kept the module clock at
+  0.998-1.004 of wall time, but after any frame with two updates the game records about 53 uniform-buffer updates a frame
+  instead of about 1,334, and the 3D world draws black for the rest of the run. The update stage records GPU commands,
+  so update and draw cannot be separated at the stage level. By the user's choice (option B, "B now, then C"),
+  **`22f152b`** commits what works: `HOS_FPS_CAP=<30-59>` (a true cap; a switch, not a Deck default, because it slows
+  the game to cap ÷ 60) and `HOS_RAIDERS_TIME_LOG=1` (the module clock against wall time), with their tests. The loop is
+  not in git; it stays in `work/t22b/t22b_fixed_step.patch` for option A (the calc/draw pairing inside the stages),
+  which is parked. Steps 3-5 are not done. Steps 6-8 (gamescope's settings, 15 W and 10 W, the Gate 2 verdict) move to
+  **T22c** (option C: hold 60 fps), against M7's revised frame-rate clause (`05-roadmap.md`). The acceptance criteria
+  above are replaced by the blocker report, as written; they are not marked met.

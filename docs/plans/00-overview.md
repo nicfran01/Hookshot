@@ -95,7 +95,9 @@ Two go/no-go gates are therefore built into the roadmap:
   sessions because of problems outside the per-game layer, stop and re-plan.
 - **Gate 2 (end of M5, measured in M7):** in-game frame rate and memory on the Deck. Hookshot's own game is
   CPU-bound on desktop CPUs; a Deck at 30 fps is the realistic target, and anything below a stable 30 fps in
-  normal play after M7 is a no-go for "playable".
+  normal play after M7 is a no-go for "playable". (Revised 2026-11-23: Raiders steps a fixed 1/60 s a frame, so a
+  cap below 60 slows it. Gate 2 now reads "60 uncapped where held, else fps ÷ 60 speed", with the user deciding if 60
+  is not held: `05-roadmap.md` M7.)
 
 ## Risks, ranked by likelihood × impact
 
