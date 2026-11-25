@@ -1,7 +1,7 @@
 """The shaders are prepared again when the seed changes, not only when the translator does.
 
-prepare_run (gpu/vk/vk_draw.cpp) prepared once per translator: hookshot_prepared.bin held program_cache_stamp() and nothing
-else. The seed (hookshot_shaders.bin, nx2/shader_census.py) grows apart from the translator (4221050d added 19 compute
+prepare_run (gpu/vk/vk_draw.cpp) prepared once per translator: longshot_prepared.bin held program_cache_stamp() and nothing
+else. The seed (longshot_shaders.bin, nx2/shader_census.py) grows apart from the translator (4221050d added 19 compute
 programs), and a folder prepared before such an update never prepared the new programs: each was translated in play when
 first met. The record now also holds the seed's hash, size and write time; prepare_check hashes the seed only when its size
 or time is not the recorded one. This builds the record's helpers as they are in the source and checks, on files in a
@@ -17,21 +17,14 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "g++"]
 
 ROOT = Path(__file__).resolve().parents[1]
 DRAW = ROOT / "gpu" / "vk" / "vk_draw.cpp"
-
-
-def block(text, marker):
-    start = text.index(marker)
-    at = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[at] == "{") - (text[at] == "}")
-        at += 1
-    return text[start:at]
 
 
 def main():
@@ -92,7 +85,7 @@ void old_record(uint64_t stamp) {   // (from before the seed was in it: the tran
     fclose(f);
 }
 int main(int argc, char** argv) {
-    dir = argv[1], rec = dir + "/hookshot_prepared.bin", seed = dir + "/hookshot_shaders.bin";
+    dir = argv[1], rec = dir + "/longshot_prepared.bin", seed = dir + "/longshot_shaders.bin";
     std::string bytes(3 * (1 << 20) + 77, '\0');   // (more than one read, and bytes over the last 32)
     for (size_t i = 0; i < bytes.size(); i++) bytes[i] = (char)(i * 2654435761u >> 13);
     put(seed, bytes);

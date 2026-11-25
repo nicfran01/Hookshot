@@ -81,7 +81,7 @@ class DeckScriptTests(unittest.TestCase):
         body = run[run.index("<<'EOS'\n") + len("<<'EOS'\n"):run.rindex("EOS\n")]   # (what runs on the Deck)
         with tempfile.TemporaryDirectory() as tmp:
             root, home = Path(tmp, "r"), Path(tmp, "home")
-            exe = root / "work" / "sa" / "build" / "hookshot"
+            exe = root / "work" / "sa" / "build" / "longshot"
             exe.parent.mkdir(parents=True)
             home.mkdir()
             exe.write_text('#!/bin/sh\nfor a in "$@"; do echo "arg $a"; done\necho "env $HOS_ENV_FILE"\n')
@@ -90,7 +90,7 @@ class DeckScriptTests(unittest.TestCase):
                                input=body, capture_output=True, text=True, env=dict(os.environ, HOME=str(home)), timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
             out = root / "work" / "runs" / "t1"
-            args = [l[4:] for l in (out / "hookshot_log.txt").read_text().splitlines() if l.startswith("arg ")]
+            args = [l[4:] for l in (out / "longshot_log.txt").read_text().splitlines() if l.startswith("arg ")]
             self.assertEqual(args, [str(root / "work/sa/image/image.bin"), "--romfs", str(root / "dump/romfs"), "--user",
                                     str(home / ".local/share/raiders-recomp"), "--prepare-shaders", "--x"])
             self.assertIn("A=1", (out / "env.txt").read_text().splitlines())
@@ -100,7 +100,7 @@ class DeckScriptTests(unittest.TestCase):
             r = subprocess.run([bash, "-s", "--", str(root), "t2", "20", "0", "0", "0", "", "0", ""], input=body, capture_output=True,
                                text=True, env=dict(os.environ, HOME=str(home)), timeout=60)   # (no --args: as before)
             self.assertEqual(r.returncode, 0, r.stderr)
-            args = [l for l in (root / "work/runs/t2/hookshot_log.txt").read_text().splitlines() if l.startswith("arg ")]
+            args = [l for l in (root / "work/runs/t2/longshot_log.txt").read_text().splitlines() if l.startswith("arg ")]
             self.assertEqual(len(args), 5, args)
 
     # (raiders, T15) steam_launch.sh: a shortcut's run, on the Deck, as run.sh starts the game
@@ -111,7 +111,7 @@ class DeckScriptTests(unittest.TestCase):
         script = str(DECK / "steam_launch.sh")
         with tempfile.TemporaryDirectory() as tmp:
             root, home = Path(tmp, "r"), Path(tmp, "home")
-            exe = root / "work" / "sa" / "build" / "hookshot"
+            exe = root / "work" / "sa" / "build" / "longshot"
             exe.parent.mkdir(parents=True)
             home.mkdir()
             exe.write_text('#!/bin/sh\nfor a in "$@"; do echo "arg $a"; done\necho "env $HOS_ENV_FILE"\n'
@@ -127,13 +127,13 @@ class DeckScriptTests(unittest.TestCase):
             r = subprocess.run([bash, script, "gyro_b", "B=2"], capture_output=True, text=True, env=env, timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)
             out = root / "work" / "runs" / "gyro_b"
-            log = (out / "hookshot_log.txt").read_text().splitlines()
+            log = (out / "longshot_log.txt").read_text().splitlines()
             args = [l[4:] for l in log if l.startswith("arg ")]
             self.assertEqual(args, [str(root / "work/sa/image/image.bin"), "--romfs", str(root / "dump/romfs"), "--user",
                                     str(home / ".local/share/raiders-recomp")])
             self.assertIn("env " + str(out / "env.txt"), log)
             switches = (out / "env.txt").read_text().splitlines()
-            for want in ("HOS_MOTION_DEBUG=1", "HOS_HANDHELD=1", "HOOKSHOT_NO_UPDATE_CHECK=1", "B=2"):
+            for want in ("HOS_MOTION_DEBUG=1", "HOS_HANDHELD=1", "B=2"):
                 self.assertIn(want, switches)
             seen = (out / "steam_env.txt").read_text().splitlines()
             self.assertEqual(seen, ["ENABLE_VK_LAYER_VALVE_steam_fossilize_1=1", "MESA_SHADER_CACHE_DIR=/c",
@@ -145,7 +145,7 @@ class DeckScriptTests(unittest.TestCase):
                                timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)
             out = root / "work" / "runs" / "gyro_d"
-            log = (out / "hookshot_log.txt").read_text().splitlines()
+            log = (out / "longshot_log.txt").read_text().splitlines()
             self.assertIn("ignore 0x28de/0x1204,0x054c/0x0ce6", log)
             self.assertIn("C=3", (out / "env.txt").read_text().splitlines())
             self.assertEqual(len([l for l in log if l.startswith("arg ")]), 5)
@@ -161,7 +161,7 @@ class DeckScriptTests(unittest.TestCase):
             out = root / "work" / "runs" / "t21s"
             switches = (out / "env.txt").read_text().splitlines()
             self.assertEqual(switches[-3:], ["HOS_INPUT_SCRIPT=30:A,35:B", "RX_VK_FRAME_LOG=" + str(out / "frames.csv"), "D=4"])
-            log = (out / "hookshot_log.txt").read_text().splitlines()
+            log = (out / "longshot_log.txt").read_text().splitlines()
             self.assertEqual([l[4:] for l in log if l.startswith("arg ")][-2:], ["--user", str(out / "user")])
             self.assertEqual((out / "user" / "save" / "save.dat").read_text(), "seed")
             self.assertFalse((home / ".local/share/raiders-recomp/save").exists(), "the real save folder was written")
@@ -183,7 +183,7 @@ class DeckScriptTests(unittest.TestCase):
         body = run[run.index("<<'EOS'\n") + len("<<'EOS'\n"):run.rindex("EOS\n")]
         with tempfile.TemporaryDirectory() as tmp:
             root, home, seed = Path(tmp, "r"), Path(tmp, "home"), Path(tmp, "seed")
-            exe = root / "work" / "sa" / "build" / "hookshot"
+            exe = root / "work" / "sa" / "build" / "longshot"
             exe.parent.mkdir(parents=True)
             home.mkdir()
             (seed / "save" / "u").mkdir(parents=True)
@@ -203,7 +203,7 @@ class DeckScriptTests(unittest.TestCase):
             self.assertTrue((out / "framelog.go").exists())
             self.assertEqual((seed / "save" / "u" / "save.dat").read_bytes(), b"old")   # (the original untouched)
             self.assertEqual((out / "user" / "save" / "u" / "save.dat").read_bytes(), b"new")
-            args = [l[4:] for l in (out / "hookshot_log.txt").read_text().splitlines() if l.startswith("arg ")]
+            args = [l[4:] for l in (out / "longshot_log.txt").read_text().splitlines() if l.startswith("arg ")]
             self.assertEqual(args[args.index("--user") + 1], str(out / "user"))
             rss = (out / "rss.txt").read_text().splitlines()
             self.assertRegex(rss[-1], r"^# rss: [1-9]\d* samples every 5 s; peak VmRSS [1-9]\d* kB")
@@ -255,15 +255,15 @@ class DeckScriptTests(unittest.TestCase):
         block = run[run.index("# net-check classifier BEGIN"):run.index("# net-check classifier END")]
         program = block[block.index("NET_AWK='") + len("NET_AWK='"):block.rindex("'")]
         lines = {
-            'tcp ESTAB 0 0 192.168.1.20:41234 140.82.112.5:443 users:(("hookshot",pid=7,fd=9))': "FAIL",
-            'tcp ESTAB 0 0 [2001:db8::1]:1 [2606:4700::1111]:443 users:(("hookshot",pid=7,fd=9))': "FAIL",
-            'udp ESTAB 0 0 10.0.0.2:5000 10.0.0.9:53 users:(("hookshot",pid=7,fd=9))': "FAIL",
-            'tcp ESTAB 0 0 127.0.0.1:5000 127.0.0.1:631 users:(("hookshot",pid=7,fd=9))': "ok",
-            'tcp ESTAB 0 0 [::1]:5000 [::1]:631 users:(("hookshot",pid=7,fd=9))': "ok",
-            'tcp ESTAB 0 0 [::ffff:127.0.0.1]:1 [::ffff:127.0.0.1]:2 users:(("hookshot",pid=7,fd=9))': "ok",
-            'udp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("hookshot",pid=7,fd=9))': "ok",
-            'tcp LISTEN 0 0 [::]:80 [::]:* users:(("hookshot",pid=7,fd=9))': "ok",
-            'u_str ESTAB 0 0 /run/user/1000/wayland-0 1234 * 5678 users:(("hookshot",pid=7,fd=3))': "unix",
+            'tcp ESTAB 0 0 192.168.1.20:41234 140.82.112.5:443 users:(("longshot",pid=7,fd=9))': "FAIL",
+            'tcp ESTAB 0 0 [2001:db8::1]:1 [2606:4700::1111]:443 users:(("longshot",pid=7,fd=9))': "FAIL",
+            'udp ESTAB 0 0 10.0.0.2:5000 10.0.0.9:53 users:(("longshot",pid=7,fd=9))': "FAIL",
+            'tcp ESTAB 0 0 127.0.0.1:5000 127.0.0.1:631 users:(("longshot",pid=7,fd=9))': "ok",
+            'tcp ESTAB 0 0 [::1]:5000 [::1]:631 users:(("longshot",pid=7,fd=9))': "ok",
+            'tcp ESTAB 0 0 [::ffff:127.0.0.1]:1 [::ffff:127.0.0.1]:2 users:(("longshot",pid=7,fd=9))': "ok",
+            'udp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("longshot",pid=7,fd=9))': "ok",
+            'tcp LISTEN 0 0 [::]:80 [::]:* users:(("longshot",pid=7,fd=9))': "ok",
+            'u_str ESTAB 0 0 /run/user/1000/wayland-0 1234 * 5678 users:(("longshot",pid=7,fd=3))': "unix",
         }
         r = subprocess.run([awk, "-v", "t=5", program], input="\n".join(lines) + "\n", capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -289,17 +289,17 @@ class DeckScriptTests(unittest.TestCase):
             run.mkdir(parents=True)
             other = proc / "4321"   # (another game's run: not this one)
             other.mkdir(parents=True)
-            (other / "comm").write_text("hookshot\n")
+            (other / "comm").write_text("longshot\n")
             (other / "environ").write_bytes(b"HOS_ENV_FILE=" + str(run.parent / "m0" / "env.txt").encode() + b"\0")
             p = proc / "1234"   # (the game: found by its name and its run's env file)
             (p / "fd").mkdir(parents=True)
             (p / "fdinfo").mkdir()
-            (p / "comm").write_text("hookshot\n")
+            (p / "comm").write_text("longshot\n")
             (p / "environ").write_bytes(b"A=1\0HOS_ENV_FILE=" + str(run / "env.txt").encode() + b"\0")
             (p / "status").write_text("VmRSS:\t6000000 kB\nVmSwap:\t0 kB\nRssAnon:\t2000000 kB\nRssFile:\t500000 kB\n"
                                       "RssShmem:\t3500000 kB\n")
-            (p / "smaps").write_text("7f00-7f10 rw-s 00000000 00:01 5 /memfd:hookshot-guest (deleted)\nRss: 3500000 kB\n"
-                                     "5600-5700 r-xp 00000000 00:01 6 /home/deck/raiders/work/sa/build/hookshot\nRss: 400000 kB\n"
+            (p / "smaps").write_text("7f00-7f10 rw-s 00000000 00:01 5 /memfd:longshot-guest (deleted)\nRss: 3500000 kB\n"
+                                     "5600-5700 r-xp 00000000 00:01 6 /home/deck/raiders/work/sa/build/longshot\nRss: 400000 kB\n"
                                      "7e00-7e10 rw-p 00000000 00:00 0 \nRss: 2100000 kB\n")
             fdinfo = ("drm-client-id:\t3\ndrm-total-gtt:\t1000 KiB\ndrm-shared-gtt:\t1400 MiB\ndrm-resident-gtt:\t2867200 KiB\n"
                       "drm-total-vram:\t5000 KiB\ndrm-resident-vram:\t921600 KiB\ndrm-memory-vram:\t1 KiB\n")   # (as amdgpu writes it)
@@ -313,7 +313,7 @@ class DeckScriptTests(unittest.TestCase):
             dev.mkdir(parents=True)
             (dev / "mem_info_vram_used").write_text("%d\n" % (900 << 20))
             (dev / "mem_info_gtt_used").write_text("%d\n" % (2900 << 20))
-            (run / "hookshot_log.txt").write_text("\n".join((
+            (run / "longshot_log.txt").write_text("\n".join((
                 "[hos Presentation Thread] vk: VRAM: 1505 MB used of 5235 MB allowed (190 MB of it free in the blocks); "
                 "textures 1062 MB (budget 2560 MB), 1641 textures",
                 "[hos Presentation Thread] vk: textures: decoded ASTC 32 MB, rendered 502 MB (28 drawn in one frame, kept: "

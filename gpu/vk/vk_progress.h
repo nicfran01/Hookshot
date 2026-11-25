@@ -1,8 +1,9 @@
-// (hookshot) The start-up screen's numbers (vk_main.cpp, vk_menu.cpp): how far the shaders' preparation is, and about how long
+// (longshot) The start-up screen's numbers (vk_main.cpp, vk_menu.cpp): how far the shaders' preparation is, and about how long
 // it has left. Plain C++, no Vulkan: tests/test_startup_progress.py compiles it on its own.
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <algorithm>
 #include <string>
@@ -74,15 +75,35 @@ inline std::string left_text(double secs) {
     return b;
 }
 
-/// The version line from the build's name (nx2/version.py, "v2.0.5 (source 1a2b3c4d)"): the release alone, "v2.0.5"; a build
-/// between releases ("v2.0.5-2-g619c897-dirty", git describe) shows as "v2.0.5 dev"; anything else as it is
+/// The version as players see it, from the build's name (nx2/version.py: "<release> (source 1a2b3c4d)"), without the source
+/// fingerprint (the log's first line and bug reports keep it): a release as its tag, "v3.0.0" or "v3.0.0-rc.1"; a nightly
+/// ("nightly-46-434712bb") as the launcher names it, "Nightly 46 · 434712bb"; a build between tags ("v3.0.0-rc.1-2-g619c897-dirty",
+/// git describe) as its tag and "dev"; anything else as it is
 inline std::string version_text(std::string name) {
     if (const size_t at = name.find(" ("); at != std::string::npos) name.resize(at);
-    size_t i = 0;
-    if (name.size() > 1 && name[0] == 'v') {
-        int dots = 0;
-        for (i = 1; i < name.size() && ((name[i] >= '0' && name[i] <= '9') || name[i] == '.'); i++) dots += name[i] == '.';
-        if (dots == 2 && i < name.size() && name[i] == '-') return name.substr(0, i) + " dev";
+    const auto digits = [&](size_t i) { size_t j = i; while (j < name.size() && name[j] >= '0' && name[j] <= '9') j++; return j; };
+    if (name.rfind("nightly-", 0) == 0) {   // (nightly-<count>-<8 hex>[-dirty])
+        const size_t n = digits(8);
+        if (n > 8 && n + 9 <= name.size() && name[n] == '-') {
+            const std::string hash = name.substr(n + 1, 8);
+            bool hex = true;
+            for (char ch : hash) hex = hex && ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'));
+            const std::string rest = name.substr(n + 9);
+            if (hex && (rest.empty() || rest == "-dirty"))
+                return "Nightly " + name.substr(8, n - 8) + " \xc2\xb7 " + hash + (rest.empty() ? "" : " dev");
+        }
+        return name;
+    }
+    if (name.size() > 1 && name[0] == 'v') {   // (vX.Y.Z, then -rc.N, then git describe's -<commits>-g<hash>[-dirty])
+        size_t i = 1;
+        for (int part = 0; part < 3; part++) {
+            const size_t j = digits(i);
+            if (j == i || (part < 2 && (j >= name.size() || name[j] != '.'))) return name;
+            i = part < 2 ? j + 1 : j;
+        }
+        if (name.compare(i, 4, "-rc.") == 0 && digits(i + 4) > i + 4) i = digits(i + 4);
+        if (i == name.size()) return name;
+        if (name[i] == '-') return name.substr(0, i) + " dev";
     }
     return name;
 }
@@ -92,6 +113,14 @@ inline std::string percent_text(size_t done, size_t total) {
     if (!total) return "";
     size_t p = done >= total ? 100 : done * 100 / total;
     if (p > 99 && done < total) p = 99;
+    return std::to_string(p) + "%";
+}
+
+/// "32%" of a fraction: rounded down, and 99% until it is 1
+inline std::string percent_of(double f) {
+    if (f < 0) return "";
+    int p = f >= 1 ? 100 : (int)(f * 100);
+    if (p > 99 && f < 1) p = 99;
     return std::to_string(p) + "%";
 }
 
@@ -113,6 +142,93 @@ struct StartupState {
     size_t done = 0, total = 0;
     double left = -1, secs = 0;
     bool prepared = false, finished = false, stopping = false;
+    bool saving = false;   // (the pipeline cache written out, every pipeline counted: prepare_saving)
+    double whole = -1;   // (the bar over every part, PrepareBar::fraction; negative: the bar is this part's done of total)
+};
+
+/// What goes under the bar on the right: the time left while there is work counted, and once all of it is (the bar full, the
+/// start not finished) what the start still does, not "a few seconds left" for as long as that takes
+inline std::string waiting_text(const StartupState& s) {
+    if (s.saving) return "Saving the pipeline cache";
+    const bool counted = s.whole >= 0 ? s.whole >= 1 : s.total && s.done >= s.total;
+    return counted ? "Getting the game ready" : left_text(s.left);
+}
+
+/// (longshot) The whole preparation on one bar: its parts, 0 the shader programs, 1 the pipelines the notes predict, 2 the noted
+/// pipelines, each counted in what one of it costs (kCost, in shader programs' time) and each in the total from the start. The
+/// predicted pipelines were a step of their own after a full bar: the bar sat at 100% while thousands of them were built. A part
+/// not counted yet stands in the total at its guess (prepare_guess: from the files on disk), and at its count once it reports one;
+/// a part that does not run (a start with nothing to prepare) is skipped, out of the total. The bar never goes back, and reaches
+/// 1 only when every part has
+struct PrepareBar {
+    // (an RTX 3090, 24 threads, a cold driver cache: 38,809 programs translated, their compute pipelines warmed, in 131 s, ~295 a
+    // second; 43,414 predicted pipelines built in 306 s, ~142 a second: a pipeline costs about two programs. Only the shares
+    // matter: the time left is taken from the bar's own rate)
+    static constexpr double kCost[3] = {1.0, 2.0, 2.0};
+    size_t done[3]{}, total[3]{};
+    bool counted[3]{}, skipped[3]{};
+    double shown = 0;
+
+    /// A part's guess, until it is counted
+    void guess(int part, size_t n) {
+        if (!counted[part] && !skipped[part]) total[part] = n;
+    }
+    /// A part that does not run
+    void skip(int part) { skipped[part] = true, done[part] = total[part] = 0; }
+    /// A part's progress (done of total, its count now); the parts before it are over
+    void at(int part, size_t d, size_t t) {
+        for (int k = 0; k < part; k++)
+            if (!skipped[k]) counted[k] = true, done[k] = total[k];
+        counted[part] = true, total[part] = t, done[part] = std::min(d, t);
+    }
+    /// The parts before this one over (it is not counted yet)
+    void reach(int part) {
+        for (int k = 0; k < part; k++)
+            if (!skipped[k]) counted[k] = true, done[k] = total[k];
+    }
+    /// Every part over
+    void finish() {
+        for (int k = 0; k < 3; k++)
+            if (!skipped[k]) counted[k] = true, done[k] = total[k];
+    }
+    double units_done() const { return done[0] * kCost[0] + done[1] * kCost[1] + done[2] * kCost[2]; }
+    double units_total() const { return total[0] * kCost[0] + total[1] * kCost[1] + total[2] * kCost[2]; }
+    bool over() const {
+        for (int k = 0; k < 3; k++)
+            if (!skipped[k] && (!counted[k] || done[k] < total[k])) return false;
+        return true;
+    }
+    /// 0 to 1: never back, and under 1 while any part is not over
+    double fraction() {
+        const double all = units_total();
+        double f = all > 0 ? units_done() / all : 0;
+        if (!over()) f = std::min(f, 0.999);
+        else f = 1;
+        shown = std::max(shown, f);
+        return shown;
+    }
+};
+
+/// (longshot) prepare_run's count of the shader programs (PrepareBar's part 0), each at what it costs. The count is still in
+/// programs, as the log and the screen show it ("12,345 / 38,809 shaders"), and is all of them only when all the work is done.
+/// A graphics program is three translations of a few milliseconds; a compute program whose variants the driver compiles (up to 64
+/// of them) takes seconds, on Intel's drivers minutes. Counted one program each, the compute programs, prepared first and about one
+/// in eighteen of the seed, would hold the bar still for as long as they take (0% after 43 minutes on an Intel Arc). Work is counted in thirds of a graphics program
+struct PrepareWork {
+    static constexpr uint64_t kGraphics = 3;       // (a program's translations, one for each of its three bone inputs)
+    static constexpr uint64_t kComputeWarm = 45;   // (a compute program's driver compiles: the cost of fifteen graphics programs)
+    size_t programs = 0;
+    uint64_t whole = 0;       // (all the work)
+    uint64_t warm_each = 0;   // (one compute program's driver compiles; 0 when this run compiles none)
+
+    PrepareWork(size_t programs_, size_t computes, bool warm)
+        : programs(programs_), whole(kGraphics * programs_ + (warm ? kComputeWarm * computes : 0)),
+          warm_each(warm ? kComputeWarm : 0) {}
+    /// The programs' worth done, for progress(done, programs): under programs until all the work is done
+    size_t done(uint64_t work) const {
+        if (work >= whole) return programs;
+        return (size_t)(work * programs / whole);
+    }
 };
 
 /// The screen for a state. The first second shows the wordmark alone: a start with next to nothing to prepare is over by then
@@ -134,12 +250,13 @@ inline StartupView startup_view(const StartupState& s) {
     if (s.prepared) v.hint = "This happens once after an update. Closing the window keeps what is done.";
     if (!s.total) {
         v.left = !pipelines ? "Reading the game's shaders" : s.stage == 1 ? "Reading the pipeline notes" : "Loading the shader cache";
+        if (s.whole >= 0) v.fraction = s.whole, v.pct = percent_of(s.whole), v.right = waiting_text(s);
         return v;
     }
-    v.fraction = (double)std::min(s.done, s.total) / (double)s.total;
-    v.pct = percent_text(s.done, s.total);
+    v.fraction = s.whole >= 0 ? s.whole : (double)std::min(s.done, s.total) / (double)s.total;
+    v.pct = s.whole >= 0 ? percent_of(s.whole) : percent_text(s.done, s.total);
     v.left = with_commas(s.done) + " / " + with_commas(s.total) + (pipelines ? " pipelines" : " shaders");
-    v.right = left_text(s.left);
+    v.right = waiting_text(s);
     return v;
 }
 

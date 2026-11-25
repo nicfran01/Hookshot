@@ -7,18 +7,11 @@ import argparse
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def main():
@@ -28,7 +21,7 @@ def main():
     source = (ROOT / "gpu" / "vk" / "vk_internal.h").read_text(encoding="utf-8")
     fn = block(source, "inline int64_t perf_ticks_to_ns(")
     clock = block(source, "inline int64_t prof_now()")
-    if "return (int64_t)((double)HOOKSHOT_RDTSC() * scale.ns_per);" not in clock:
+    if "return (int64_t)((double)LONGSHOT_RDTSC() * scale.ns_per);" not in clock:
         raise SystemExit("prof_now still reads the performance counter on the hot path")
     fixture = f'''#include <cstdint>
 #include <cstdio>
@@ -37,8 +30,8 @@ def main():
 struct LARGE_INTEGER {{ long long QuadPart; }};
 static inline void QueryPerformanceCounter(LARGE_INTEGER* t) {{ t->QuadPart = 1; }}
 static inline void QueryPerformanceFrequency(LARGE_INTEGER* t) {{ t->QuadPart = 1000000000LL; }}
-#define HOOKSHOT_RDTSC() (0ull)
-#define HOOKSHOT_PAUSE() ((void)0)
+#define LONGSHOT_RDTSC() (0ull)
+#define LONGSHOT_PAUSE() ((void)0)
 {fn}
 {clock}
 int main() {{

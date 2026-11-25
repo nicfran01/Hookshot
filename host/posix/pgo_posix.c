@@ -6,7 +6,7 @@
    HOS_PGO=<path>: every 500 ms, if <path>.reset exists the counters are cleared, and if <path>.dump exists they are written to
    <path>; each file is deleted when done. So a run can leave out the loading. The at-exit write that compiler-rt does on its
    own goes to <path>.exit, so it never replaces a dump.
-   HOS_PGO is looked for before main (the thread starts in a constructor), so before hookshot_env.txt is read: in the process's
+   HOS_PGO is looked for before main (the thread starts in a constructor), so before longshot_env.txt is read: in the process's
    environment, else on a HOS_PGO= line of the file HOS_ENV_FILE names (scripts/deck/run.sh passes every switch that way). */
 #include <pthread.h>
 #include <stdio.h>

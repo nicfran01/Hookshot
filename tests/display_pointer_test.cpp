@@ -1,6 +1,8 @@
 #define _Static_assert static_assert
 #include "host/display_pointer.h"
 #include "host/hos_sdl.h"
+static int toggle_clears;
+static void hos_input_clear_toggles(void) { ++toggle_clears; }
 #include <atomic>
 #include <cmath>
 #include <climits>
@@ -33,14 +35,17 @@ namespace win {
 [[maybe_unused]] static int mouse_captured, pointer_tracking, cursor_hidden;
 static HosPointer game_pointer = HOS_POINTER_INIT;
 static int menu_open = 1, game_menu_open;
-static LONG gm_mx, gm_my, gm_shown, play_wheel;
+static LONG game_menu_mouse;   // (a game menu has the mouse, the Insert menu closed: the side buttons' rule, nn_hid.c)
+[[maybe_unused]] static LONG gm_mx, gm_my, gm_shown;
+static LONG play_wheel;
 static LONG64 play_wheel_ns;
-static int captured_before_menu;
+static int captured_before_menu, esc_had_capture;   // (Esc's note: host/display.c)
 static int64_t hos_now_ns() { return 100000000; }
 static void gm_cursor_off(HWND) {}
 
 static bool shown = true;
 static void gm_mouse_used() { shown = true; }
+[[maybe_unused]] static void gm_mouse_moved(HWND) { gm_mouse_used(); }   // (the move's own rule: tests/test_cursor_hidden_in_play.py)
 static int gm_cursor_shown() { return shown; }
 static LONG mouse_dx, mouse_dy;
 static unsigned queries, tracks, cancels;
@@ -86,6 +91,7 @@ static int show(BOOL){return 0;}
 #define IsIconic minimized
 #define GetCapture capture
 #define WindowFromPoint under_cursor
+int rx_option(int, int otherwise) { return otherwise; }   // (the menu's options: defaults; mouse_capture asks Mouse camera, 6)
 /* ACTUAL_WINDOWS */
 /* ACTUAL_MOVE */
 /* ACTUAL_WHEEL */
@@ -119,7 +125,21 @@ static void mouse_capture(int on){mouse_captured=on;}
 [[maybe_unused]] static void hos_sdl_window_size(void*, int* w, int* h) { ui_only(); *w = ww, *h = wh; }
 [[maybe_unused]] static void hos_sdl_pixel_size(void*, int* w, int* h) { ui_only(); *w = pw, *h = ph; }
 [[maybe_unused]] static void hos_sdl_mouse_position(float* a, float* b) { ui_only(); *a = x, *b = y; }
+static int esc_had_capture, captured_before_menu;
+static int fullscreen_asked=-1, menu_asked=-1, restart_asked, close_asked;
+#ifndef WM_APP
+constexpr uint32_t WM_APP=0x8000;
+#endif
+#ifndef WM_CLOSE
+constexpr uint32_t WM_CLOSE=0x0010;
+#endif
+int rx_option(int, int otherwise) { return otherwise; }   // (the menu's options: defaults; mouse_capture asks Mouse camera, 6)
 /* ACTUAL_SDL */
+static void request_menu(bool open, bool escape) {
+    hos_posix_post_message(WM_APP+8,open,escape);
+    const int request=__atomic_exchange_n(&menu_asked,-1,__ATOMIC_ACQ_REL);
+    if (request>=0) menu_mouse(request);
+}
 /* ACTUAL_DOWN */
 }
 
@@ -228,7 +248,11 @@ int main() {
     CHECK(win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel)==1 && wheel==1);
     CHECK(win::hos_mouse_pointer(&out) && !out.wheel);
     win::game_menu_press(MAKELPARAM(30,40),HOS_MOUSE_LEFT);
+    CHECK(win::game_menu_mouse == 1);
+    toggle_clears = 0;
     win::menus_mouse(win::hwnd,1,1);
+    CHECK(win::game_menu_mouse == 0);   // the Insert menu over it: the mouse is that one's
+    CHECK(toggle_clears == 1);   // Insert opens over a game menu too, with no HID poll needed
     CHECK(!win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel) && !pressed);
     win::wheel_event(win::hwnd,MAKEWPARAM(0,120));
     CHECK(win::hos_mouse_pointer(&out) && out.wheel==1);
@@ -240,6 +264,24 @@ int main() {
     win::mouse_capture(win::hwnd,1);
     CHECK(!win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel) && !pressed && !wheel);
     win::mouse_capture(win::hwnd,0);win::menus_mouse(win::hwnd,1,0);
+
+    // Escape can release capture without opening the menu. A later F1 must not restore it.
+    win::menu_mouse(win::hwnd,0,0);
+    win::esc_had_capture=1;
+    win::menu_mouse(win::hwnd,1,0);
+    win::menu_mouse(win::hwnd,0,0);
+    CHECK(!win::mouse_captured);
+    // The opt-in Escape shortcut restores the capture released by that key.
+    win::esc_had_capture=1;
+    win::menu_mouse(win::hwnd,1,1);
+    CHECK(!win::mouse_captured);
+    win::menu_mouse(win::hwnd,0,0);
+    CHECK(win::mouse_captured);
+    // F1 also restores ordinary capture when it was active on entry.
+    win::menu_mouse(win::hwnd,1,0);
+    CHECK(!win::mouse_captured);
+    win::menu_mouse(win::hwnd,0,0);
+    CHECK(win::mouse_captured);
 
     // A click keeps its event position even if SDL's current cursor and geometry advance before a take.
     hos_pointer_reset(&sdl::pointer);sdl::ww=1280;sdl::wh=720;sdl::pw=2560;sdl::ph=1440;
@@ -255,6 +297,22 @@ int main() {
     CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==(HOS_MOUSE_LEFT|HOS_MOUSE_RIGHT) && out.wheel==1);
     CHECK(out.x==26 && out.y==40 && out.width==3440);
     CHECK(sdl::hos_mouse_pointer(&out) && !out.pressed && !out.wheel && out.x==2418);
+    sdl::request_menu(false,false);
+    sdl::esc_had_capture=1;
+    toggle_clears = 0;
+    sdl::request_menu(true,false);
+    sdl::request_menu(false,false);
+    CHECK(toggle_clears == 1);   // open and close between HID polls still clears the latch
+    CHECK(!sdl::mouse_captured);
+    sdl::esc_had_capture=1;
+    sdl::request_menu(true,true);
+    CHECK(!sdl::mouse_captured);
+    sdl::request_menu(false,false);
+    CHECK(sdl::mouse_captured);
+    sdl::request_menu(true,false);
+    CHECK(!sdl::mouse_captured);
+    sdl::request_menu(false,false);
+    CHECK(sdl::mouse_captured);
     // Concurrent resize/scale samples are never torn. All button edges and wheel steps are drained once.
     HosPointer state = HOS_POINTER_INIT;
     std::atomic<bool> done{false}; std::atomic<int> reads{0};

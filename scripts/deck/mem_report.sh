@@ -79,8 +79,8 @@ own_gpu() {
 smaps_split() {
     awk '
         /^[0-9a-f]+-[0-9a-f]+ / { n = $6; for (i = 7; i <= NF; i++) n = n " " $i
-            if (n ~ /hookshot-guest/) c = "guest"; else if (n ~ /\/hookshot$/) c = "exe"
-            else if (n ~ /hookshot_vk\.so/) c = "vk_so"; else if (n ~ /image\.bin/) c = "image"
+            if (n ~ /longshot-guest/) c = "guest"; else if (n ~ /\/longshot$/) c = "exe"
+            else if (n ~ /longshot_vk\.so/) c = "vk_so"; else if (n ~ /image\.bin/) c = "image"
             else if (n ~ /(radeon|radv|vulkan|libdrm|amdgpu|LLVM|mesa)/) c = "driver"
             else if (n ~ /^\/dev\/dri/) c = "dri"; else if (n ~ /^\//) c = "files"; else c = "anon"
             next }
@@ -88,10 +88,10 @@ smaps_split() {
         END { printf "guest %d exe %d vk_so %d image %d driver %d dri %d files %d anon %d\n", s["guest"], s["exe"], s["vk_so"],
               s["image"], s["driver"], s["dri"], s["files"], s["anon"] }' "$PROC/$1/smaps" 2>/dev/null || echo "smaps unreadable"
 }
-find_game() {   # (this run's game: a hookshot process started with this run's env file)
+find_game() {   # (this run's game: a longshot process started with this run's env file)
     local d
     for d in "$PROC"/[0-9]*; do
-        [ "$(cat "$d/comm" 2>/dev/null)" = hookshot ] || continue
+        [ "$(cat "$d/comm" 2>/dev/null)" = longshot ] || continue
         tr '\0' '\n' < "$d/environ" 2>/dev/null | grep -qxF "HOS_ENV_FILE=$run/env.txt" && echo "${d##*/}" && return 0
     done
     return 1
@@ -146,7 +146,7 @@ echo "  final: VmRSS $(mb "$f_rss") (anon $(mb "$f_an"), file $(mb "$f_fi"), shm
 [ -n "$peak_split" ] && echo "  resident set by mapping at ${peak_split_t}s (kB): $peak_split"
 [ -n "$last_split" ] && echo "  resident set by mapping, last (kB): $last_split"
 # mem-report sampler END
-log=$run/hookshot_log.txt
+log=$run/longshot_log.txt
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$run/.started" ] || break; sleep 2; done   # (run.sh's own end: the log is complete)
 if [ -f "$log" ]; then
     # mem-report log reader BEGIN (tests/test_deck_scripts.py runs it on sample log lines)

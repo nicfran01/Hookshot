@@ -41,15 +41,22 @@ void nvn_tex_level_tiles(const nvn_texdesc *d, unsigned level, unsigned *tileH, 
 static inline int nvn_tex_is_linear(const nvn_texdesc *d) { return (d->flags & 0x50) != 0; }
 uint32_t nvn_tex_linear_stride(const nvn_texdesc *d);
 
+/* (C11's _Static_assert in C, static_assert in C++: g++ has no _Static_assert, and this header is both) */
+#ifdef __cplusplus
+#define NVN_STATIC_ASSERT static_assert
+#else
+#define NVN_STATIC_ASSERT _Static_assert
+#endif
+
 /* ---- objects (in place in the game's NVN object memory; each fits the reserved size of its type) ---- */
-#define NVN_FITS(T, H) _Static_assert(sizeof(T) <= sizeof(H), #T " is larger than " #H)
+#define NVN_FITS(T, H) NVN_STATIC_ASSERT(sizeof(T) <= sizeof(H), #T " is larger than " #H)
 
 typedef struct { uint32_t flags; } nvn_dev_builder;
 typedef struct { uint32_t magic, flags, origin, depth_mode; } nvn_dev;
 typedef struct { void *dev; uint32_t flags; uint64_t cmd_sz, comp_sz, ctl_sz, flush; uint64_t mem, mem_sz; } nvn_queue_builder;
 typedef struct { uint32_t magic; uint64_t submits; } nvn_queue;
 
-/* a memory pool: mem = guest address of its storage (0: a virtual pool), gpu = its GPU address. (hookshot) The object
+/* a memory pool: mem = guest address of its storage (0: a virtual pool), gpu = its GPU address. (longshot) The object
    is guest memory, so it holds no host pointers: a virtual pool's page table is found by its GPU address. */
 typedef struct { void *dev; uint64_t mem; uint64_t size; uint32_t flags; } nvn_pool_builder;   /* mem: guest address */
 typedef struct {
@@ -70,6 +77,7 @@ typedef struct {
 } nvn_tex_builder;
 typedef struct {
     uint32_t magic; nvn_texdesc d; uint8_t has_layout, layout[8];
+    uint8_t output_preview;               /* 1–3 for preview slots, 0 for regular textures */
     nvn_texlayout L;
     uint64_t gpu;                         /* GPU address of the storage (pool gpu + offset) */
     const nvn_pool *pool; int64_t off;
@@ -80,7 +88,7 @@ typedef struct {
     uint8_t set_levels : 1, set_layers : 1, set_format : 1, set_target : 1, set_swizzle : 1, pad0 : 3;
     uint8_t base_level, nlevels, target; uint16_t min_layer, nlayers; uint16_t format; uint8_t swz[4]; uint8_t pad1[2];
 } nvn_view;
-_Static_assert(sizeof(nvn_view) == 16, "NVNtextureView is 16 bytes in TOTK's NVN");
+NVN_STATIC_ASSERT(sizeof(nvn_view) == 16, "NVNtextureView is 16 bytes in TOTK's NVN");
 
 typedef struct {
     uint8_t minf, magf, ws, wt, wr, cmp_mode, cmp_func, reduction;
@@ -100,12 +108,12 @@ typedef struct { uint32_t magic; uint64_t gpu; } nvn_event;   /* gpu: the 32-bit
 typedef struct { void *dev; uint64_t native; int32_t ntex, interval, active; uint64_t tex[4]; } nvn_win_builder;   /* tex: guest addresses */
 typedef struct {
     uint32_t magic; int32_t ntex, interval, next, active, crop[4];
-    uint64_t tex[4];                      /* (hookshot) guest addresses, checked at each use */
+    uint64_t tex[4];                      /* (longshot) guest addresses, checked at each use */
     uint64_t presents;
 } nvn_win;
 
 /* a command buffer: records go to a growable host buffer (never into the game's command memory) */
-/* (hookshot) The object is guest memory: the recording buffer's pointers (seg, cur, end) are kept in a host table
+/* (longshot) The object is guest memory: the recording buffer's pointers (seg, cur, end) are kept in a host table
    (host/nvn_native.c cmd_rec), and the object holds only its slot there, which names the object it belongs to. */
 typedef struct {
     uint32_t magic, recording;
@@ -122,8 +130,8 @@ typedef struct {
     uint64_t cmd_used, ctl_used, rec_start;
     uint64_t hw_used, last_rec, hw_start; /* what the real driver would have used (the game sizes heaps from it) */
 } nvn_cmd;
-_Static_assert(offsetof(nvn_cmd, guest_flags) == 0x10, "NVN inline dirty flag");
-_Static_assert(offsetof(nvn_cmd, inline_cur) == 0x20 && offsetof(nvn_cmd, inline_end) == 0x28, "NVN inline fast path");
+NVN_STATIC_ASSERT(offsetof(nvn_cmd, guest_flags) == 0x10, "NVN inline dirty flag");
+NVN_STATIC_ASSERT(offsetof(nvn_cmd, inline_cur) == 0x20 && offsetof(nvn_cmd, inline_end) == 0x28, "NVN inline fast path");
 
 /* state objects (the game copies them by value): packed in place */
 typedef struct { uint32_t blend_en : 8, logic_op : 4, alpha_func : 4; } nvn_color_st;
@@ -153,8 +161,8 @@ enum {
     NOP_DRAW_INDIRECT, NOP_DISPATCH_INDIRECT,   /* (mkw-recomp: NVN2's GPU-driven draws) */
     NOP_DRAW_MESH,                              /* (mkw-recomp: NVN2 mesh shading; the WebGPU replay leaves it out) */
     NOP_WAIT_EVENT,                             /* (mkw-recomp: a wait for an event another queue's work signals) */
-    NOP_PUSH_CONST,                             /* (hookshot: nvnCommandBufferPushComputeConstants) */
-    NOP_CLEAR_BUF,                              /* (hookshot: nvnCommandBufferClearBuffer) */
+    NOP_PUSH_CONST,                             /* (longshot: nvnCommandBufferPushComputeConstants) */
+    NOP_CLEAR_BUF,                              /* (longshot: nvnCommandBufferClearBuffer) */
     NOP_COUNT_
 };
 typedef struct { int32_t n; const nvn_tex *color[8]; nvn_view cview[8]; uint8_t has_cview[8]; const nvn_tex *depth; nvn_view dview; uint8_t has_dview; } nvn_p_set_rt;
@@ -192,9 +200,9 @@ typedef struct { uint64_t type, addr; } nvn_p_counter;
 #define NVN_COUNTER_WRITTEN (1ull << 32)   /* (type: the report's counter word is in memory already: a clear flag, host/nvn_native.c) */
 typedef struct { uint64_t src, dst, size; } nvn_p_copy_bb;
 typedef struct { uint64_t dst, size; /* data follows */ } nvn_p_update_ub;
-/* (hookshot) compute push constants: the bytes at offset in the compute driver bank's push area */
+/* (longshot) compute push constants: the bytes at offset in the compute driver bank's push area */
 typedef struct { uint32_t offset, size; /* data follows */ } nvn_p_push_const;
-/* (hookshot) a buffer range filled with a 32-bit value */
+/* (longshot) a buffer range filled with a 32-bit value */
 typedef struct { uint64_t dst, size; uint32_t value, pad; } nvn_p_clear_buf;
 typedef struct { int32_t enable, index; } nvn_p_restart;
 /* (mkw-recomp) indirect draws: up to max draws of `stride`-byte arguments at `indirect` (indexed: count, instances,
@@ -229,7 +237,7 @@ void rx_nvn_submit(const uint64_t *handles, int n);
 void rx_nvn_submit_q(const uint64_t *handles, int n, uint64_t queue);
 /* fence value of everything submitted so far; waits until the GPU reached a fence (1: reached, 0: timed out) */
 uint64_t rx_nvn_fence(void);
-uint64_t rx_nvn_fence_q(uint64_t queue);   /* (hookshot) a fence of one queue */
+uint64_t rx_nvn_fence_q(uint64_t queue);   /* (longshot) a fence of one queue */
 /* submits and presents queued so far / replayed so far (recordings released after a submit stay until it replayed) */
 uint64_t rx_nvn_pushed(void);
 uint64_t rx_nvn_replayed(void);
@@ -248,6 +256,8 @@ void rx_nvn_set_texture_pool_size(int n);
 void rx_nvn_texture_released(const nvn_tex *t);
 void rx_nvn_texture_created(const nvn_tex *t);
 void rx_nvn_program_released(const nvn_prog *p);
+/* (longshot) a program was given its shaders (the Vulkan back end loads what it kept for it; WebGPU: nothing) */
+void rx_nvn_program_created(const nvn_prog *p);
 /* CPU reads / writes of a texture (ReadTexels / WriteTexels) */
 void rx_nvn_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst,
                         size_t row, size_t img);

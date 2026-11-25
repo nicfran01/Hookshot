@@ -13,6 +13,9 @@
    - the return to 0x83dcb3c8 is in the module system's update (f_83dcaac0, vtable 0x84c52218 + 0x10): x19 is the module
      system (its +272 is its clock, in ticks) and x28 the update's argument. */
 #include "hos.h"
+#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
+#include "../gpu/vk/compat/longshot_env.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +33,7 @@ static int on(void) {
 }
 static int log_on(void) {
     static int v = -1;
-    if (v < 0) v = getenv("HOS_RAIDERS_TIME_LOG") && atoi(getenv("HOS_RAIDERS_TIME_LOG"));
+    if (v < 0) v = env_on("HOS_RAIDERS_TIME_LOG");
     return v;
 }
 

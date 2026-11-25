@@ -18,6 +18,9 @@
 #include <stdlib.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
+#include "../gpu/vk/compat/longshot_env.h"
+#endif
 
 void hos_system_event_init(uint64_t key, int autoclear);
 void hos_system_event_signal(uint64_t key);
@@ -55,7 +58,7 @@ static uint8_t ctrl_early[64];     /* a fence on that event passed before the ga
 /* event waits that had not passed: signal the slot's event when the sync point reaches the value */
 static struct { int used; uint32_t slot, id, value; } pending[512];
 static int sync_trace = -1;   /* HOS_SYNC_TRACE=1: log fences and sync point waits */
-#define SYNC_LOG(...) do { if (sync_trace < 0) sync_trace = getenv("HOS_SYNC_TRACE") != NULL;                            if (sync_trace) hos_log(__VA_ARGS__); } while (0)
+#define SYNC_LOG(...) do { if (sync_trace < 0) sync_trace = env_on("HOS_SYNC_TRACE");                            if (sync_trace) hos_log(__VA_ARGS__); } while (0)
 static int next_syncpt = 24;   /* low ids belong to the system */
 
 /* ---- nvmap handles ---------------------------------------------------------------------------------------------- */
@@ -74,7 +77,7 @@ static int nmaps, capmaps;
 static uint64_t va_next = 0x400000000ULL, va_end = 1ULL << 40;   /* 40-bit GPU VA, as GM20B reports */
 
 static int map_trace = -1;   /* HOS_MAP_TRACE=1: log every GPU mapping change */
-#define MAP_LOG(...) do { if (map_trace < 0) map_trace = getenv("HOS_MAP_TRACE") != NULL;                           if (map_trace) hos_log(__VA_ARGS__); } while (0)
+#define MAP_LOG(...) do { if (map_trace < 0) map_trace = env_on("HOS_MAP_TRACE");                           if (map_trace) hos_log(__VA_ARGS__); } while (0)
 
 /* index of the last mapping starting at or below va, or -1 */
 static int map_floor(uint64_t va) {
@@ -90,6 +93,8 @@ static int map_floor(uint64_t va) {
 static volatile LONG maps_changed = 1;   /* the mappings changed since hos_gpu_guest_ranges last merged them */
 volatile LONG maps_generation = 1;   /* bumped by every change (hos_gpu_ptr's per-thread cache, the renderer's gpu_read) */
 static void map_add(uint64_t va, uint64_t size, uint64_t guest) {
+    void hos_gpu_pages_set(uint64_t guest, uint64_t size);   /* (local, mark_bitmap.c: set before the mapping counts) */
+    if (va == guest) hos_gpu_pages_set(guest, size);
     maps_changed = 1;
     InterlockedIncrement(&maps_generation);
     MAP_LOG("nvdrv: map GPU %#llx..%#llx -> %#llx", (unsigned long long)va, (unsigned long long)(va + size),
@@ -131,7 +136,7 @@ int hos_gpu_pools(uint64_t (*out)[2], int max) {
     UNLOCK();
     return n;
 }
-uint32_t hos_gpu_maps_generation(void) { return (uint32_t)maps_generation; }
+uint32_t hos_gpu_maps_generation(void) { return (uint32_t)__atomic_load_n(&maps_generation, __ATOMIC_ACQUIRE); }
 
 /* The native NVN layer's memory pools (GPU address = guest address): mapped here only for the renderer's change
    tracking (hos_gpu_ptr resolves native addresses itself) */
@@ -148,7 +153,7 @@ static int ntracked, captracked;
 extern volatile LONG64 hos_present_count;   /* display.c */
 static int pool_log = -1;
 static void pool_log_effect(uint64_t guest, uint64_t size, int on) {
-    if (pool_log < 0) pool_log = getenv("HOS_POOL_LOG") && atoi(getenv("HOS_POOL_LOG")) != 0;
+    if (pool_log < 0) pool_log = env_on("HOS_POOL_LOG");
     if (!pool_log) return;
     static int lines;
     if (lines >= 20000) return;
@@ -277,7 +282,7 @@ uint8_t *hos_gpu_ptr(uint64_t va, uint64_t *avail) {
     /* direct-mapped by 64 KB page (a draw touches more mappings than a short list holds: constant buffers in several
        pools, the header pools, vertex data; a miss is a locked search over ~4000 mappings) */
     static _Thread_local struct { uint64_t lo, hi, guest; LONG generation; } recent[1024];
-    const LONG generation = maps_generation;
+    const LONG generation = (LONG)hos_gpu_maps_generation();
     const unsigned k = (unsigned)(va >> 16) & 1023;
     if (recent[k].generation == generation && va >= recent[k].lo && va < recent[k].hi) {   /* (most calls) */
         *avail = recent[k].hi - va;
@@ -494,7 +499,7 @@ static uint32_t ioctl_gpu(int fd, uint32_t group, uint32_t nr, uint64_t p, uint6
         return NV_OK;
     case 0x18: case 0x1A: {   /* ALLOC_GPFIFO_EX(2) {u32 entries, jobs, flags; NvFence out; reserved} */
         LOCK();
-        if (!fds[fd].syncpt) {   /* (hookshot: ids are used again after the last one; they index syncpt[] and syncpt_max[]) */
+        if (!fds[fd].syncpt) {   /* (longshot: ids are used again after the last one; they index syncpt[] and syncpt_max[]) */
             fds[fd].syncpt = next_syncpt++;
             if (next_syncpt >= SYNCPTS) next_syncpt = 24;
         }
@@ -510,7 +515,7 @@ static uint32_t ioctl_gpu(int fd, uint32_t group, uint32_t nr, uint64_t p, uint6
         uint32_t n = G32(p + 8), flags = G32(p + 12);
         uint64_t entries = in2 && in2size >= (uint64_t)n * 8 ? in2 : p + 24;   /* Ioctl2: inline; else after it */
         (void)size;
-        if (!hos_guest_range(entries, (uint64_t)n * 8)) return NV_BAD_PARAMETER;   /* (hookshot) */
+        if (!hos_guest_range(entries, (uint64_t)n * 8)) return NV_BAD_PARAMETER;   /* (longshot) */
         int sp = fds[fd].syncpt;
         /* add_increment (bit 1): the kernel appends two sync point increments after the work (suyu's
            BuildIncrementCommandList): the fence is the value they reach */
@@ -631,7 +636,7 @@ static uint32_t ioctl(Ctx *c, int fd, uint32_t cmd, uint64_t buf, uint64_t x2, u
     uint32_t nr = cmd & 0xFF, group = (cmd >> 8) & 0xFF;
     uint64_t size = (cmd >> 16) & 0x3FFF;
     uint32_t r;
-    /* (hookshot) the argument buffers lie in guest memory (the handlers read fixed fields up to 0x100 past the start) */
+    /* (longshot) the argument buffers lie in guest memory (the handlers read fixed fields up to 0x100 past the start) */
     if (!hos_guest_range(buf, size + 0x100) || (x2 && !hos_guest_range(x2, x2size))) return NV_BAD_PARAMETER;
     switch (fds[fd].type) {
     case DEV_NVMAP: r = ioctl_nvmap(nr, buf); break;

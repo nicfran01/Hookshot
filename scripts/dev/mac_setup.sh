@@ -77,12 +77,12 @@ for t in spirv-val glslangValidator; do
     printf '%-9s %s\n' "$t" "$(command -v "$t" || echo 'not found (brew install spirv-tools glslang)')"
 done
 if command -v brew >/dev/null && [ -f "$(brew --prefix)/include/vulkan/vulkan.h" ]; then
-    echo "vulkan.h  $(brew --prefix)/include  (export HOOKSHOT_VULKAN_HEADERS=$(brew --prefix)/include)"
+    echo "vulkan.h  $(brew --prefix)/include  (export LONGSHOT_VULKAN_HEADERS=$(brew --prefix)/include)"
 else
     echo "vulkan.h  not found (brew install vulkan-headers)"
 fi
 if command -v brew >/dev/null && [ -f "$(brew --prefix)/include/spirv/unified1/spirv.h" ]; then
-    echo "spirv.h   $(brew --prefix)/include  (export HOOKSHOT_SPIRV_HEADERS=$(brew --prefix)/include)"
+    echo "spirv.h   $(brew --prefix)/include  (export LONGSHOT_SPIRV_HEADERS=$(brew --prefix)/include)"
 else
     echo "spirv.h   not found (brew install spirv-headers)"
 fi

@@ -1,8 +1,8 @@
-"""(raiders) A copy of the shader census (hookshot_shaders.bin, nx2/shader_census.py) without its largest programs, for a
+"""(raiders) A copy of the shader census (longshot_shaders.bin, nx2/shader_census.py) without its largest programs, for a
 preparation run that fits in the Steam Deck's memory (docs/plans/reports/BLOCKER-T12-2026-11-11.md: 394 programs of
 100 KB and more of code each took several GB to translate, and four at once were killed by earlyoom).
 
-    python -I scripts/census_filter.py <hookshot_shaders.bin> --out <file> [--max-kb 100] [--list <file.tsv>] [--keys]
+    python -I scripts/census_filter.py <longshot_shaders.bin> --out <file> [--max-kb 100] [--list <file.tsv>] [--keys]
 
 A program's size is the sum of its stages' code bytes. The programs over --max-kb are left out; the stages only they use
 are left out too, and the others keep their bytes (so their keys in the renderer are the same) and are numbered again.

@@ -14,9 +14,13 @@ from unittest import mock
 SOURCE = Path(__file__).resolve().parents[1] / "nx2" / "build.py"
 
 
+
+# (a vk_mem_alloc.h nx2/build.py takes: it declares vmaGetAllocationInfo2, VMA 3.1's, which gpu/vk/vk_vma.cpp calls)
+VMA_31 = "/* authored fixture: VMA 3.1 */\nVMA_CALL_PRE void VMA_CALL_POST vmaGetAllocationInfo2(void);\n"
+
 class CpmDiscoveryTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="hookshot-cpm-fixture-")
+        temporary = tempfile.TemporaryDirectory(prefix="longshot-cpm-fixture-")
         self.addCleanup(temporary.cleanup)
         self.base = Path(temporary.name)
         self.tools = self.base / "portable builder \u03a9" / "tools"
@@ -41,7 +45,7 @@ class CpmDiscoveryTests(unittest.TestCase):
         vma = root / "vulkanmemoryallocator" / "authored-version"
         header = vma / "include" / "vk_mem_alloc.h"
         header.parent.mkdir(parents=True)
-        header.write_text("/* authored fixture */\n", encoding="utf-8")
+        header.write_text(VMA_31, encoding="utf-8")
         return {"ffmpeg": str(ffmpeg), "vulkanheaders": str(vulkan),
                 "spirv-headers": str(spirv), "vulkanmemoryallocator": str(vma)}
 
@@ -51,15 +55,25 @@ class CpmDiscoveryTests(unittest.TestCase):
         # so the real build module discovers packages in this owned layout instead.
         kit = types.SimpleNamespace(ROOT=str(self.tools), HERE=str(self.tools / "nx2"),
                                     WORK=str(self.tools / "work"))
-        toolchain = types.SimpleNamespace(windows=lambda: os.name == "nt")
+        # No clang here: like the real toolchain.find with nothing on PATH, a path that isn't a file, so the
+        # import-time -march=native query is skipped and no compiler runs.
+        no_tools = self.base / "no toolchain"
+
+        def need(path):
+            if not os.path.isfile(path):
+                raise SystemExit("%s not found" % path)
+            return path
+
+        toolchain = types.SimpleNamespace(windows=lambda: os.name == "nt",
+                                          find=lambda tool, host=False: str(no_tools / tool), need=need)
 
         def no_process(command, *args, **kwargs):
             if command[0] == "pkg-config":
                 raise OSError("This fixture has no system FFmpeg")
             raise AssertionError("Unexpected build process: " + repr(command))
 
-        env = {"RX_CPM": str(override), "HOOKSHOT_FFMPEG": "",
-               "HOOKSHOT_VULKAN_HEADERS": "", "HOOKSHOT_SPIRV_HEADERS": "", "HOOKSHOT_VMA_HEADERS": ""}
+        env = {"RX_CPM": str(override), "LONGSHOT_FFMPEG": "",
+               "LONGSHOT_VULKAN_HEADERS": "", "LONGSHOT_SPIRV_HEADERS": "", "LONGSHOT_VMA_HEADERS": ""}
         if extra_env:
             env.update(extra_env)
         with (mock.patch.dict(sys.modules, {"kit": kit, "rtgen": types.ModuleType("rtgen"),
@@ -78,11 +92,11 @@ class CpmDiscoveryTests(unittest.TestCase):
                          "bundled FFmpeg was not discovered")
         self.assertEqual(build.cpm_package("vulkanheaders"), expected["vulkanheaders"],
                          "bundled Vulkan headers were not discovered")
-        self.assertEqual(build.header_package("vulkanheaders", "vulkan/vulkan.h", "HOOKSHOT_VULKAN_HEADERS"),
+        self.assertEqual(build.header_package("vulkanheaders", "vulkan/vulkan.h", "LONGSHOT_VULKAN_HEADERS"),
                          expected["vulkanheaders"])
-        self.assertEqual(build.header_package("spirv-headers", "spirv/unified1/spirv.h", "HOOKSHOT_SPIRV_HEADERS"),
+        self.assertEqual(build.header_package("spirv-headers", "spirv/unified1/spirv.h", "LONGSHOT_SPIRV_HEADERS"),
                          expected["spirv-headers"])
-        self.assertEqual(build.header_package("vulkanmemoryallocator", "vk_mem_alloc.h", "HOOKSHOT_VMA_HEADERS"),
+        self.assertEqual(build.header_package("vulkanmemoryallocator", "vk_mem_alloc.h", "LONGSHOT_VMA_HEADERS"),
                          expected["vulkanmemoryallocator"])
         if not build.LINUX:
             self.assertEqual(build.FFMPEG, expected["ffmpeg"], "Windows import did not select FFmpeg")
@@ -112,23 +126,37 @@ class CpmDiscoveryTests(unittest.TestCase):
             self.assert_packages(build, expected)
 
     def test_env_include_dir_as_package_root(self):
-        # HOOKSHOT_*_HEADERS matches tests/run_all.py: the include/ folder itself.
+        # LONGSHOT_*_HEADERS matches tests/run_all.py: the include/ folder itself.
         sysroot = self.base / "sysroot"
         for rel in ("include/vulkan/vulkan.h", "include/spirv/unified1/spirv.h", "include/vk_mem_alloc.h"):
             path = sysroot / rel
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("/* sys */\n", encoding="utf-8")
+            path.write_text(VMA_31 if rel.endswith("vk_mem_alloc.h") else "/* sys */\n", encoding="utf-8")
         with self.build(extra_env={
-            "HOOKSHOT_VULKAN_HEADERS": str(sysroot / "include"),
-            "HOOKSHOT_SPIRV_HEADERS": str(sysroot / "include"),
-            "HOOKSHOT_VMA_HEADERS": str(sysroot / "include"),
+            "LONGSHOT_VULKAN_HEADERS": str(sysroot / "include"),
+            "LONGSHOT_SPIRV_HEADERS": str(sysroot / "include"),
+            "LONGSHOT_VMA_HEADERS": str(sysroot / "include"),
         }) as build:
-            self.assertEqual(build.header_package("vulkanheaders", "vulkan/vulkan.h", "HOOKSHOT_VULKAN_HEADERS"),
+            self.assertEqual(build.header_package("vulkanheaders", "vulkan/vulkan.h", "LONGSHOT_VULKAN_HEADERS"),
                              str(sysroot))
-            self.assertEqual(build.header_package("spirv-headers", "spirv/unified1/spirv.h", "HOOKSHOT_SPIRV_HEADERS"),
+            self.assertEqual(build.header_package("spirv-headers", "spirv/unified1/spirv.h", "LONGSHOT_SPIRV_HEADERS"),
                              str(sysroot))
-            self.assertEqual(build.header_package("vulkanmemoryallocator", "vk_mem_alloc.h", "HOOKSHOT_VMA_HEADERS"),
+            self.assertEqual(build.header_package("vulkanmemoryallocator", "vk_mem_alloc.h", "LONGSHOT_VMA_HEADERS"),
                              str(sysroot))
+
+    def test_a_vma_older_than_3_1_is_passed_over(self):
+        # (gpu/vk/vk_vma.cpp calls vmaGetAllocationInfo2, VMA 3.1: an older one, a distribution's 3.0, failed the renderer's
+        # build there. It is no package: the next place is tried, and with none the build says VMA is missing)
+        old = self.base / "old-vma"
+        (old / "include").mkdir(parents=True)
+        (old / "include" / "vk_mem_alloc.h").write_text("/* authored fixture: VMA 3.0 */\n", encoding="utf-8")
+        with self.build(extra_env={"LONGSHOT_VMA_HEADERS": str(old / "include")}) as build:
+            self.assertNotEqual(build.header_package("vulkanmemoryallocator", "vk_mem_alloc.h", "LONGSHOT_VMA_HEADERS"),
+                                str(old))
+        expected = self.cache(self.bundled)
+        with self.build(extra_env={"LONGSHOT_VMA_HEADERS": str(old / "include")}) as build:
+            self.assertEqual(build.header_package("vulkanmemoryallocator", "vk_mem_alloc.h", "LONGSHOT_VMA_HEADERS"),
+                             expected["vulkanmemoryallocator"])
 
     def test_system_usr_without_cpm(self):
         if not (Path("/usr/include/vulkan/vulkan.h").is_file() and
@@ -136,15 +164,38 @@ class CpmDiscoveryTests(unittest.TestCase):
             self.skipTest("no system vulkan-headers / spirv-headers")
         with self.build() as build:
             self.assertEqual(
-                build.header_package("vulkanheaders", "vulkan/vulkan.h", "HOOKSHOT_VULKAN_HEADERS"), "/usr")
+                build.header_package("vulkanheaders", "vulkan/vulkan.h", "LONGSHOT_VULKAN_HEADERS"), "/usr")
             self.assertEqual(
-                build.header_package("spirv-headers", "spirv/unified1/spirv.h", "HOOKSHOT_SPIRV_HEADERS"), "/usr")
-            if Path("/usr/include/vk_mem_alloc.h").is_file():
+                build.header_package("spirv-headers", "spirv/unified1/spirv.h", "LONGSHOT_SPIRV_HEADERS"), "/usr")
+            usr_vma = Path("/usr/include/vk_mem_alloc.h")
+            if usr_vma.is_file() and "vmaGetAllocationInfo2" in usr_vma.read_text(encoding="utf-8", errors="replace"):
                 self.assertEqual(
-                    build.header_package("vulkanmemoryallocator", "vk_mem_alloc.h", "HOOKSHOT_VMA_HEADERS"), "/usr")
+                    build.header_package("vulkanmemoryallocator", "vk_mem_alloc.h", "LONGSHOT_VMA_HEADERS"), "/usr")
             else:
                 self.assertIsNone(
-                    build.header_package("vulkanmemoryallocator", "vk_mem_alloc.h", "HOOKSHOT_VMA_HEADERS"))
+                    build.header_package("vulkanmemoryallocator", "vk_mem_alloc.h", "LONGSHOT_VMA_HEADERS"))
+
+    def test_dav1d_windows_only_with_llvm_mingw(self):
+        """dav1d (scripts/windows/dav1d.sh) is linked for the AV1 movies on Windows with llvm-mingw only, and only whole"""
+        self.cache(self.bundled)
+        dav1d = self.bundled / "dav1d" / "1.5.4"
+        header, lib = dav1d / "include" / "dav1d" / "dav1d.h", dav1d / "lib" / "libdav1d.a"
+        header.parent.mkdir(parents=True)
+        header.write_text("/* authored fixture */\n", encoding="utf-8")
+        lib.parent.mkdir(parents=True)
+        lib.write_bytes(b"!<arch>\n")
+        with self.build() as build:
+            build.LINUX = False
+            build.toolchain = types.SimpleNamespace(mingw=lambda: "llvm-mingw")
+            self.assertEqual(build.dav1d_windows(), str(dav1d))
+            build.toolchain = types.SimpleNamespace(mingw=lambda: "")
+            self.assertIsNone(build.dav1d_windows(), "the Visual Studio route links no MinGW library")
+            build.toolchain = types.SimpleNamespace(mingw=lambda: "llvm-mingw")
+            build.LINUX = True
+            self.assertIsNone(build.dav1d_windows(), "Linux decodes AV1 through FFmpeg's dav1d")
+            build.LINUX = False
+            lib.unlink()
+            self.assertIsNone(build.dav1d_windows(), "headers without the library")
 
 
 if __name__ == "__main__":

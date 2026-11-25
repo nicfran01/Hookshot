@@ -4,11 +4,11 @@ Builds, from host/hos_main.c as it is, hos_game_is, hos_game_data_dir_name and t
 delete_tree, over a small Win32-on-POSIX layer of this file's own (so it runs on macOS too), then checks:
 
 - the folder is $XDG_DATA_HOME/<DATA_DIR> when XDG_DATA_HOME is an absolute path, else ~/.local/share/<DATA_DIR>, as
-  upstream does for its own folder ("raiders-recomp" for Raiders, "hookshot" for Ocarina);
-- an image that names no data folder gets "hookshot";
+  upstream does for its own folder ("raiders-recomp" for Raiders, "longshot" for Ocarina);
+- an image that names no data folder gets "longshot";
 - Ocarina still moves an old user/ folder from beside the executable into its folder the first time (and writes
   saves-moved.txt beside it); another game leaves that folder alone and never takes its saves;
-- nothing else in hos_main.c names the hookshot data folder.
+- nothing else in hos_main.c names the longshot data folder.
 
 python -I -B tests/test_save_paths.py [--cc gcc]
 """
@@ -69,30 +69,57 @@ static BOOL CreateDirectoryA(const char *p, void *sa) { (void)sa; return mkdir(p
 static BOOL DeleteFileA(const char *p) { return unlink(p) == 0; }
 static BOOL RemoveDirectoryA(const char *p) { return rmdir(p) == 0; }
 static BOOL MoveFileExA(const char *a, const char *b, DWORD flags) { (void)flags; return rename(a, b) == 0; }
-typedef struct { DIR *d; } Find;
+typedef struct { DIR *d; char ext[64]; } Find;
 static BOOL next_entry(Find *f, WIN32_FIND_DATAA *fd) {
-    struct dirent *e = readdir(f->d);
-    if (!e) return 0;
-    snprintf(fd->cFileName, sizeof fd->cFileName, "%s", e->d_name);
-    fd->dwFileAttributes = 0;
-    return 1;
+    for (struct dirent *e; (e = readdir(f->d));) {
+        const size_t n = strlen(e->d_name), k = strlen(f->ext);
+        if (k && (n < k || strcmp(e->d_name + n - k, f->ext))) continue;
+        snprintf(fd->cFileName, sizeof fd->cFileName, "%s", e->d_name);
+        fd->dwFileAttributes = 0;
+        return 1;
+    }
+    return 0;
 }
-static HANDLE FindFirstFileA(const char *pattern, WIN32_FIND_DATAA *fd) {   /* (only "<dir>" + "/" + "*" here) */
+/* (only "<dir>" + "/" + "*" here, or ((T22d) save_work_pending's) the same + "<ext>"; none found: ENOENT, as a Win32
+   look's ERROR_FILE_NOT_FOUND) */
+static HANDLE FindFirstFileA(const char *pattern, WIN32_FIND_DATAA *fd) {
     char dir[MAX_PATH];
     snprintf(dir, sizeof dir, "%s", pattern);
     char *star = strrchr(dir, '/');
-    if (!star || strcmp(star, "/*")) return INVALID_HANDLE_VALUE;
-    *star = 0;
+    if (!star || strncmp(star, "/*", 2) || strchr(star + 2, '*')) { errno = EINVAL; return INVALID_HANDLE_VALUE; }
     Find *f = calloc(1, sizeof *f);
+    snprintf(f->ext, sizeof f->ext, "%s", star + 2);
+    *star = 0;
     if (!(f->d = opendir(dir)) || !next_entry(f, fd)) {
         if (f->d) closedir(f->d);
         free(f);
+        errno = ENOENT;
         return INVALID_HANDLE_VALUE;
     }
     return f;
 }
 static BOOL FindNextFileA(HANDLE h, WIN32_FIND_DATAA *fd) { return next_entry(h, fd); }
 static BOOL FindClose(HANDLE h) { closedir(((Find *)h)->d); free(h); return 1; }
+/* ((T22d) Longshot's move: the last error of a failed look, and its files written whole (host/hos_atomic_file.h) */
+#define ERROR_FILE_NOT_FOUND 2
+#define ERROR_PATH_NOT_FOUND 3
+static DWORD GetLastError(void) { return errno == ENOENT ? ERROR_FILE_NOT_FOUND : errno == ENOTDIR ? ERROR_PATH_NOT_FOUND : 1; }
+static int hos_atomic_write(const char *path, const void *data, size_t size) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    const int ok = fwrite(data, 1, size, f) == size;
+    return fclose(f) == 0 && ok;
+}
+static int hos_atomic_copy_file(const char *from, const char *to) {
+    FILE *a = fopen(from, "rb"), *b = a ? fopen(to, "wb") : NULL;
+    char buf[4096];
+    size_t n;
+    int ok = a && b;
+    while (ok && (n = fread(buf, 1, sizeof buf, a)) > 0) ok = fwrite(buf, 1, n, b) == n;
+    if (a) fclose(a);
+    if (b && fclose(b)) ok = 0;
+    return ok;
+}
 static void hos_log(const char *f, ...) {
     va_list a;
     va_start(a, f);
@@ -119,10 +146,10 @@ def build(cc, out):
     pieces = [
         line(main, "int hos_game_is(const char *id) {"),
         line(main, "const char *hos_game_data_dir_name(void) {"),
-        block(main, "static int is_dir(const char *p) {"),
-        block(main, "static int copy_tree(const char *from, const char *to) {"),
-        block(main, "static void delete_tree(const char *p) {"),
-        block(main, "static const char *saves_dir(const char *beside) {"),
+        # ((T22d) Longshot's move has more helpers: the whole stretch from is_dir to saves_dir, as tests/test_linux_saves_move.py
+        # cuts it)
+        main[main.index("static int is_dir(const char *p) {"):
+             main.index("\n}\n", main.index("static const char *saves_dir(const char *beside) {")) + 3],
     ]
     # (the generated strings are arrays in gen/hos_image.c: pointers here, so one binary checks every game)
     src = SHIM + "static const char *hos_game_id, *hos_game_data_dir;\n" + "\n".join(pieces) + MAIN
@@ -160,13 +187,13 @@ class Check:
 def text_checks(chk):
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
     fn = block(main, "static const char *saves_dir(const char *beside) {")
-    chk.expect("saves_dir names no folder of its own", '"/hookshot"' in fn, False)
+    chk.expect("saves_dir names no folder of its own", '"/longshot"' in fn, False)
     chk.expect("saves_dir takes the game's folder", '"/%s", hos_game_data_dir_name()' in fn, True)
     chk.expect("the move is Ocarina's", fn.index('if (!hos_game_is("oot")) return dir;') < fn.index("FindFirstFileA"),
                True)
     chk.expect("one helper", main.count("const char *hos_game_data_dir_name(void) {"), 1)
     chk.expect("declared", "const char *hos_game_data_dir_name(void);" in (ROOT / "host/hos_game.h").read_text(), True)
-    for gid, want in (("raiders", '"raiders-recomp"'), ("oot", '"hookshot"')):
+    for gid, want in (("raiders", '"raiders-recomp"'), ("oot", '"longshot"')):
         cfg = (ROOT / "games" / gid / "game.py").read_text(encoding="utf-8")
         chk.expect("%s DATA_DIR" % gid, line(cfg, "DATA_DIR =").split("=", 1)[1].split("#")[0].strip(), want)
 
@@ -193,7 +220,7 @@ def main():
         home = chk.fresh("home1")
         got = chk.run("raiders", "raiders-recomp", game / "user", HOME=home)
         chk.expect("HOME", got, str(home / ".local/share/raiders-recomp"))
-        chk.expect("no hookshot folder for Raiders", (home / ".local/share/hookshot").exists(), False)
+        chk.expect("no longshot folder for Raiders", (home / ".local/share/longshot").exists(), False)
 
         # a relative XDG_DATA_HOME is not used (the XDG rule; upstream's too)
         home = chk.fresh("home2")
@@ -204,18 +231,18 @@ def main():
         got = chk.run("raiders", "raiders-recomp", game / "user")
         chk.expect("no HOME", got, str(game / "user"))
 
-        # an image without a data folder: hookshot
+        # an image without a data folder: longshot
         home = chk.fresh("home3")
         got = chk.run("oot", "", game / "user", HOME=home)
-        chk.expect("empty DATA_DIR", got, str(home / ".local/share/hookshot"))
+        chk.expect("empty DATA_DIR", got, str(home / ".local/share/longshot"))
 
         # Ocarina: an old user/ folder beside the executable moves in, entry by entry, and says so
         home, game = chk.fresh("home4"), chk.fresh("game2")
         (game / "user/save/0001").mkdir(parents=True)
         (game / "user/save/0001/progress.sav").write_bytes(b"x" * 10)
         (game / "user/options.txt").write_text("a=1\n")
-        got = chk.run("oot", "hookshot", game / "user", HOME=home)
-        data = home / ".local/share/hookshot"
+        got = chk.run("oot", "longshot", game / "user", HOME=home)
+        data = home / ".local/share/longshot"
         chk.expect("Ocarina folder", got, str(data))
         chk.expect("Ocarina save moved", (data / "save/0001/progress.sav").read_bytes(), b"x" * 10)
         chk.expect("Ocarina options moved", (data / "options.txt").read_text(), "a=1\n")
@@ -224,11 +251,11 @@ def main():
 
         # Ocarina: an entry already in the new folder keeps the old place for all of them (upstream's rule, unchanged)
         home, game = chk.fresh("home5"), chk.fresh("game3")
-        (home / ".local/share/hookshot").mkdir(parents=True)
-        (home / ".local/share/hookshot/options.txt").write_text("new\n")
+        (home / ".local/share/longshot").mkdir(parents=True)
+        (home / ".local/share/longshot/options.txt").write_text("new\n")
         (game / "user").mkdir()
         (game / "user/options.txt").write_text("old\n")
-        got = chk.run("oot", "hookshot", game / "user", HOME=home)
+        got = chk.run("oot", "longshot", game / "user", HOME=home)
         chk.expect("Ocarina kept", got, str(game / "user"))
 
         # Raiders: the user/ folder beside the executable is left alone, and its saves are not taken

@@ -1,7 +1,7 @@
 /* (raiders) nn::pl's built-in fonts (the Switch 2 SDK's GetBuiltInFontData, Ounce and Nx overloads): a stand-in font file.
    The console's own fonts are system data and are never read or shipped; the answer is an OFL font compiled in by the
    build (nx2/host_font.py: third_party/fonts/libertinus/LibertinusSans-Regular.ttf), or the .ttf/.otf file
-   HOS_BUILTIN_FONT names (from the environment only: hookshot_env.txt takes no paths). Glyphs the file lacks (CJK, the
+   HOS_BUILTIN_FONT names (from the environment only: longshot_env.txt takes no paths). Glyphs the file lacks (CJK, the
    system's button symbols) show as the font engine's missing glyph. Generic: no game check.
 
    What a game sees (from the SDK's own implementations, docs/plans/reports/T09a-font.md): a 0x18-byte struct, +0 and +1
@@ -48,7 +48,7 @@ static void font_once(void) {
             else size = hos_builtin_font_size, hos_log("pl: HOS_BUILTIN_FONT: could not read %s: the included font instead", path);
         }
         const uint64_t a = hos_sys_alloc((size + 0xFFF) & ~(uint64_t)0xFFF, 0x1000);
-        memcpy(GP(a), src, size);
+        hos_guest_copy(a, src, size);   /* (marked written: host/hos.h) */
         const unsigned char *g = (const unsigned char *)GP(a);
         hos_log("pl: built-in fonts answered with %s (%u bytes, signature %02x%02x%02x%02x)", own ? path : "the included font",
                 (unsigned)size, g[0], g[1], g[2], g[3]);
@@ -66,7 +66,7 @@ static void builtin_font(Ctx *c, int nx) {
     const uint64_t out = ARG(0);
     const uint32_t type = (uint32_t)ARG(1);
     if (out) {
-        memset(GP(out), 0, 0x18);
+        hos_guest_fill(out, 0, 0x18);
         G64(out + 8) = font_addr;
         G64(out + 0x10) = font_size;
     }

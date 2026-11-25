@@ -8,19 +8,12 @@ attempts. python -I -B tests/test_cas_loop_ceiling.py
 """
 import re
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "gpu" / "vk" / "eden" / "shader_recompiler" / "backend" / "spirv" / "spirv_emit_context.cpp"
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def main():
@@ -51,7 +44,7 @@ def main():
         if body.index(start) > body.index("OpLoopMerge"):
             raise SystemExit("%s sets its count inside the loop" % name)
     # (the global narrow stores: one loop body used twice, so the count is declared in the entry block and reset by each)
-    marker = "// (hookshot) 8- and 16-bit global stores:"
+    marker = "// (longshot) 8- and 16-bit global stores:"
     if marker in source:
         glob = block(source, marker)
         loop = block(glob, "const auto cas_loop{[&](Id pointer)")
@@ -64,7 +57,7 @@ def main():
             raise SystemExit("the global stores leave only on success")
     # (ATOMG.CAS's own function is one compare-exchange that returns what it read, no loop: nothing to end)
     single = 0
-    marker = "// (hookshot) ATOMG.CAS's:"
+    marker = "// (longshot) ATOMG.CAS's:"
     if marker in source:
         single = block(source[source.index(marker):], "const auto cas{[&](Id pointer)").count("OpAtomicCompareExchange(")
     exchanges = source.count("OpAtomicCompareExchange(") - single
