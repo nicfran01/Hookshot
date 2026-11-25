@@ -72,7 +72,14 @@ int main(int argc, char**) {
 """
     with tempfile.TemporaryDirectory() as temp:
         fixture = Path(temp) / "refresh.cpp"
-        fixture.write_text(harness + block(source, "void refresh_pool_ranges_locked()") + cases)
+        # ((raiders, T17b) the pools are read through host_pool_list, which asks again with a longer list while the host fills
+        # it: tests/test_pool_list_all.py; here it is cut out with it)
+        pools_read = ""
+        if "int host_pool_list(" in source:
+            at = source.index("constexpr size_t kPoolListMax")
+            pools_read = ("#include <atomic>\nstatic void logf(const char*, ...) {}\n" +
+                          source[at:source.index("} // namespace", at)])
+        fixture.write_text(harness + pools_read + block(source, "void refresh_pool_ranges_locked()") + cases)
         exe = fixture.with_suffix(".exe")
         subprocess.run([args.cxx, "-std=c++17", "-O2", str(fixture), "-o", str(exe)], check=True)
         for mode in ([], ["expiry"]):
