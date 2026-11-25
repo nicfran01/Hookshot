@@ -2,8 +2,7 @@
 have no VRAM mirrors, except memory the GPU writes. Since T22d (the sync with Longshot) the uniform copies are Longshot's
 snapshot (RX_VK_UB_SNAPSHOT, on by default on Intel), turned on here for a game other than Ocarina where the pools have no
 mirrors; the storage copies are ours, on the same guard for the GPU's writes (vk_memory.cpp memory_gpu_written).
-(raiders, T17c) And a wait for an event the CPU signals, met already at the replay, takes a capture there, as a stopped
-queue's resume does, so that the copies after it hold what the game wrote up to its signal.
+(T17c's capture at a met wait for a CPU-signalled event is Longshot's since T22d: tests/test_met_wait_capture.py.)
 
 Compiles gpu/vk/as_submitted_policy.h against its cases (the switches, the storage decision, the frame-generation ring),
 and checks by text that vk_draw.cpp's uniform snapshot and storage bindings take their decisions from it before they bind
@@ -67,11 +66,6 @@ int main() {
     for (uint64_t f = 20; f < 40; f++) r.note(f, (uint32_t)(f * 10));
     CHECK(r.before(39, 3) == 360); // (old slots overwritten as the ring turns)
     CHECK(r.before(39, as::kRing + 2) == 0 || r.before(39, as::kRing + 2) <= 290);
-    // (raiders, T17c) a capture at a met wait for a CPU event: without mirrors, unless switched off
-    CHECK(as::capture_at_met_wait(nullptr, false));
-    CHECK(!as::capture_at_met_wait(nullptr, true));   // (mirrors: nothing copied at the recording)
-    CHECK(!as::capture_at_met_wait("0", false));
-    CHECK(as::capture_at_met_wait("1", true));
     if (!bad) std::printf("policy: all cases\n");
     return bad != 0;
 }
