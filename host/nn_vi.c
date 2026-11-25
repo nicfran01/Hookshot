@@ -665,7 +665,7 @@ static int fps_cap(void) {
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("HOS_FPS_CAP");
-        const int want = e ? atoi(e) : 0;
+        const int want = env_int("HOS_FPS_CAP", 0);
         v = want >= 30 && want <= 59 && hos_game_is("raiders") ? want : 0;
         if (v) hos_log("vi: frame cap %d fps (HOS_FPS_CAP): the window's acquire and present paced to it, vsync at %d", v, fps_max());
         else if (e) hos_log("vi: HOS_FPS_CAP=%s ignored (30-59, Raiders only)", e);

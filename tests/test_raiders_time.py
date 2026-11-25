@@ -106,6 +106,7 @@ CAP_MAIN = r'''#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../gpu/vk/compat/longshot_env.h"   /* (env_int: the switches' one rule; found from host/) */
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 int hos_ini_option(const char *key, int otherwise) { (void)key; return otherwise; }

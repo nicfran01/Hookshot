@@ -4315,7 +4315,7 @@ BufferRef storage_as_submitted(uint64_t addr, uint64_t size) {
     if (!as_submitted::copy_storage(on, size, true, gpu_written)) {
         storage_as_submitted_count(1, 0);
         static std::atomic<int> told{0};   // (RX_VK_AS_SUBMITTED_LOG: the first ones, to find what wrote them)
-        static const bool log = getenv("RX_VK_AS_SUBMITTED_LOG") != nullptr;
+        static const bool log = env_on("RX_VK_AS_SUBMITTED_LOG");
         if (log && told++ < 40)
             logf("vk: as submitted: storage buffer %#llx +%#llx left in place: the GPU writes it", (unsigned long long)addr,
                  (unsigned long long)size);

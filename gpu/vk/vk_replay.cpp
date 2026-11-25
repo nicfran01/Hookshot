@@ -1486,7 +1486,7 @@ bool ub_index_on() {
     return !off.load(std::memory_order_relaxed);
 }
 bool ub_index_check() {
-    static const bool v = getenv("RX_VK_UB_INDEX_CHECK") != nullptr;
+    static const bool v = env_on("RX_VK_UB_INDEX_CHECK");
     return v;
 }
 void ub_index_mismatch(const char* what, uint64_t addr, uint64_t n, size_t first, size_t lim) {
