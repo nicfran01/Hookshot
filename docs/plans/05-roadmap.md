@@ -63,6 +63,7 @@ flowchart LR
     T22c --> T23
     T23 --> T24[T24 packaging]
     T24 --> T25[T25 upstream PRs]
+    T25 --> T26[T26 storage cleanup, last]
 ```
 
 De-risking is front-loaded: T12 (do the shaders translate on RADV at all?) and T09 (what does the game call
@@ -159,6 +160,12 @@ returns. Owners by namespace: the "Ownership of traced calls" table in `tasks/T1
   `~/.local/share/raiders-recomp`. Generic fixes are open as PRs upstream, or listed with the reason they
   are not.
 
+### M9 · Wrap-up: storage cleanup
+- **Tasks:** T26 (after every other task, including any added later).
+- **Exit:** the Deck holds only what runs the game (the game folder, the AppImage, saves, the shortcut and its caches,
+  and the dump copy unless the user deletes it), with no build container; the Mac's `work/` is empty or holds only
+  what the user chose to keep; the game still starts from Gaming Mode and continues the save.
+
 ## Standing activities
 
 - **Upstream merge** at the start of every milestone (`03-architecture.md` §6). Upstream is Longshot
@@ -248,3 +255,7 @@ returns. Owners by namespace: the "Ownership of traced calls" table in `tasks/T1
   `RX_VK_ASYNC=1`) follow. Also `00-overview.md` (Gate 2, risk 8), `03-architecture.md` §1, §6, §7,
   `06-handoff-guide.md` §3, `reports/upstream-sync.md` (plan text), `tasks/T23-stability-soak.md`,
   `tasks/T25-upstream-prs.md` (Longshot as the target) and `tasks/README.md`; open questions 6 and 7 added.
+- 2026-11-24 (user request): new task **T26** (storage cleanup), the last task, in a new milestone **M9**. Development
+  used about 137 G on the Deck (95 G of it fetched runs in `~/raiders/work/runs`) and 95 G on the Mac (`work/`, the Mac
+  at 94% full). T26 inventories it, proves the kept set runs the game from Gaming Mode, and removes the rest after the
+  user approves; the dump copies stay the user's to delete. Also `tasks/README.md` and `00-overview.md`.
