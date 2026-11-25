@@ -9,9 +9,13 @@
  * live guest memory. With mirrors, the mirror's sync at the submission's start already gives that, so nothing is copied.
  *
  * - Uniform buffers (small): all of them, unless the GPU itself writes that memory (a copy taken now would hold the
- *   CPU's older bytes, before the GPU's write the draw must see). RX_VK_UB_SNAPSHOT.
+ *   CPU's older bytes, before the GPU's write the draw must see). RX_VK_UB_SNAPSHOT. Since T22d this is Longshot's
+ *   snapshot (vk_draw.cpp uniform_range, on by default on Intel), turned on for a game other than Ocarina without
+ *   mirrors too (uniform_default_on, in vk_main.cpp's device policy), with Longshot's guard for the GPU's writes (vk_memory.cpp
+ *   memory_gpu_written: in the submission being recorded or one still on the GPU).
  * - Single read-only storage buffers: those the CPU wrote in the last kRecentFrames frames, up to kStorageCopyMax
- *   bytes, not GPU-written. Data loaded once stays where it is. RX_VK_SB_SNAPSHOT.
+ *   bytes, not GPU-written (the same guard, which the uniform snapshot feeds: needed on). Data loaded once stays where
+ *   it is. RX_VK_SB_SNAPSHOT (vk_draw.cpp storage_as_submitted).
  * Each switch: unset, on exactly when the pools are not mirrored; a number, 0 never, anything else always (any other
  * value: always, as RX_VK_UB_SNAPSHOT's old "set" meant).
  */
@@ -33,8 +37,11 @@ inline bool switch_on(const char* env, bool mirrors_on) {
     return end == env || v != 0;
 }
 
-inline bool copy_uniform(bool on, bool gpu_written) {
-    return on && !gpu_written;
+/// (vk_main.cpp, after the device policy's switches) The uniform snapshot for a game other than Ocarina where the pools have
+/// no VRAM mirrors, unless RX_VK_UB_SNAPSHOT was set (switch_set: DevicePolicy::set, by device_policy_env's one rule, where an
+/// empty value is the default)
+inline bool uniform_default_on(bool switch_set, bool game_oot, bool mirrors_on) {
+    return !switch_set && !game_oot && !mirrors_on;
 }
 
 inline bool copy_storage(bool on, uint64_t size, bool cpu_written_lately, bool gpu_written) {
@@ -46,18 +53,17 @@ inline bool copy_storage(bool on, uint64_t size, bool cpu_written_lately, bool g
 /// (everything counts as recent: copied, which is the safe side).
 struct GenRing {
     uint64_t at[kRing]{};
-    uint32_t gen[kRing]{};
+    uint64_t gen[kRing]{};
     bool any[kRing]{};
-    void note(uint64_t frame, uint32_t generation) {
+    void note(uint64_t frame, uint64_t generation) {
         const uint32_t s = (uint32_t)(frame % kRing);
         if (any[s] && at[s] == frame) return;   // (the first look in a frame is its start)
         at[s] = frame, gen[s] = generation, any[s] = true;
     }
-    uint32_t before(uint64_t frame, uint32_t frames) const {
+    uint64_t before(uint64_t frame, uint32_t frames) const {
         if (frame < frames) return 0;
         const uint64_t want = frame - frames;
-        uint64_t best_at = 0;
-        uint32_t best = 0;
+        uint64_t best_at = 0, best = 0;
         bool found = false;
         for (uint32_t s = 0; s < kRing; s++)
             if (any[s] && at[s] <= want && (!found || at[s] > best_at)) best_at = at[s], best = gen[s], found = true;

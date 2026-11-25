@@ -45,6 +45,8 @@
 #include "prepare_journal.h"   // (kExitEntryLimit: the journalled preparation's exit status for one entry past its limit)
 #include "vk_fps.h"
 #include "memory_priority.h"
+#include "vk_game.h"               // ((raiders) the game, for the uniform snapshot's default)
+#include "as_submitted_policy.h"   // (raiders, T17a)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -840,6 +842,16 @@ bool create_device() {
         dev.policy = device_policy(pf);
         // (and the switches over them, read once, by one rule: device_policy_env)
         device_policy_env(dev.policy, pf, [](const char* name) -> const char* { return getenv(name); });
+        // ((raiders, T17a) and the uniform snapshot for a game other than Ocarina wherever the pools have no VRAM mirrors, as on
+        // the Steam Deck (an AMD APU, which Longshot leaves off until it is measured there). Bound in place, the GPU read the
+        // pools as it ran the frame, after Splatoon Raiders had written later frames' constants: its 2D layer drew another
+        // frame's data one frame in two (the HUD's bottom left: 483 one-frame jumps per 1,000 frames, 4.4 with the copies on
+        // the Deck; docs/plans/reports/T17a-ui-rendering.md). RX_VK_UB_SNAPSHOT set still decides: device_policy_env read it)
+        if (as_submitted::uniform_default_on(dev.policy.set(Sw::ub_snapshot), vk_game_oot.load(std::memory_order_relaxed),
+                                             dev.policy.mirrors)) {
+            dev.policy.ub_snapshot = true;
+            logf("vk: uniform snapshot on: a game other than Ocarina, buffer pools without VRAM mirrors (RX_VK_UB_SNAPSHOT=0: off)");
+        }
         // (longshot) the translation's vendor and driver workarounds (device_policy.h fetch_bounds, nan_bits, gather_offset),
         // each forced by its RX_VK_ switch
         device_policy_fixes_env(dev.policy, [](const char* name) -> const char* { return getenv(name); });

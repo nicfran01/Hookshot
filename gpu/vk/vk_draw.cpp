@@ -44,6 +44,7 @@
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
 #include "vk_game.h"          // ((raiders) the default program skip is Ocarina's)
+#include "as_submitted_policy.h"   // (raiders, T17a: copies as submitted without mirrors)
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
@@ -779,6 +780,8 @@ struct RecordingRes {
     // (flat (flat_map.h): an unordered_map put a malloc into every c1 upload kept, and a free into the next recording's clear)
     FlatMap<uintptr_t, std::pair<VkBuffer, uint64_t>> c1_at;   // (c1 of a stage, by the stage's address: uploaded once a recording)
     uint64_t ub_snap_epoch = 0;   // (this recording's number among all: its uniform copies in ub_snaps)
+    struct SbCopy { uint64_t size, view; VkBuffer buffer; uint64_t at; };
+    std::unordered_map<uint64_t, SbCopy> sb_copies;   // ((raiders, T17a) storage ranges copied as submitted, by address)
     VkBuffer sim_turf_readback = VK_NULL_HANDLE;
     VmaAllocation sim_turf_readback_mem = nullptr;
     uint32_t* sim_turf_readback_map = nullptr;
@@ -4257,7 +4260,71 @@ int desc_reuse_level();   // (below: RX_VK_DESC_REUSE and the Descriptor reuse r
 /// (longshot) Whether a uniform buffer is copied into the stream as submitted rather than bound where the game keeps it
 /// (RX_VK_UB_SNAPSHOT; the reason in uniform_range). On by default on Intel, its iGPUs and its discrete Arc cards alike
 bool ub_snapshot_wanted() {
-    return dev.policy.ub_snapshot;   // (device_policy.h: Intel, then the switch)
+    return dev.policy.ub_snapshot;   // (device_policy.h: Intel, then the switch; (raiders, T17a) vk_main.cpp: no mirrors, Raiders)
+}
+// ---- (raiders, T17a) read-only storage buffers copied as submitted where the pools are not mirrored: as_submitted_policy.h ----
+// kind 0: copied, 1: left in place (the GPU writes it, memory_gpu_written), 2: left in place (over the size limit). Logged
+// every 600 frames
+std::atomic<int64_t> st_sb_sub[3], st_sb_sub_bytes[3];
+std::atomic<uint64_t> st_sb_sub_frame{0};
+void storage_as_submitted_count(int kind, uint64_t bytes) {
+    st_sb_sub[kind].fetch_add(1, std::memory_order_relaxed);
+    st_sb_sub_bytes[kind].fetch_add((int64_t)bytes, std::memory_order_relaxed);
+    const uint64_t f = texture_frame_no();
+    uint64_t last = st_sb_sub_frame.load(std::memory_order_relaxed);
+    if (f >= last + 600 && st_sb_sub_frame.compare_exchange_strong(last, f)) {
+        if (!last) return;   // (the first call starts the count)
+        int64_t n[3], b[3];
+        for (int i = 0; i < 3; i++) n[i] = st_sb_sub[i].exchange(0), b[i] = st_sb_sub_bytes[i].exchange(0);
+        const double fr = (double)(f - last);
+        logf("vk: a frame: as submitted: %.1f read-only storage buffers copied (%.2f MB), %.1f left in GPU-written memory, "
+             "%.1f over %llu MB", n[0] / fr, b[0] / fr / 1048576.0, n[1] / fr, n[2] / fr,
+             (unsigned long long)(as_submitted::kStorageCopyMax >> 20));
+    }
+}
+/// The memory generation as frame `frame - frames` began (0: not known), and frame's own noted (as_submitted::GenRing)
+uint64_t memory_generation_before(uint64_t frame, uint32_t frames) {
+    static std::mutex m;
+    static as_submitted::GenRing ring;
+    std::lock_guard lk(m);
+    ring.note(frame, memory_generation());
+    return ring.before(frame, frames);
+}
+/// A single read-only storage buffer the CPU wrote in the last frames, copied into the recording's stream as submitted
+/// (once a recording, while the captures in view are the same); empty: bind it where it is (RX_VK_SB_SNAPSHOT=0, Ocarina,
+/// mirrored pools, the uniform snapshot off (its guard notes the GPU's writes), memory the GPU writes, a big or static range)
+BufferRef storage_as_submitted(uint64_t addr, uint64_t size) {
+    static const bool on = !vk_game_oot.load(std::memory_order_relaxed) &&
+                           as_submitted::switch_on(getenv("RX_VK_SB_SNAPSHOT"), dev.policy.mirrors) && ub_snapshot_wanted();
+    if (!on || !cur || !size) return {};
+    const uint64_t view = memory_capture_view();
+    if (auto it = cur->sb_copies.find(addr); it != cur->sb_copies.end() && it->second.size == size && it->second.view == view)
+        return {it->second.buffer, it->second.at, size, 0};
+    if (size > as_submitted::kStorageCopyMax) {
+        storage_as_submitted_count(2, 0);
+        return {};
+    }
+    const uint64_t guest = addr < (1ull << 40) ? addr : host->gpu_guest(addr);
+    const uint64_t since = memory_generation_before(texture_frame_no(), as_submitted::kRecentFrames);
+    if (!guest || !memory_written_since(guest, size, since)) return {};   // (static: loaded before, read where it is)
+    // (a range the GPU writes in this submission or one still on the GPU: bound in place, where the GPU reads it after that
+    // write; the copy would hold the CPU's older bytes. Longshot's guard for the uniform snapshot, vk_memory.cpp)
+    const bool gpu_written = memory_gpu_writes_any() && memory_gpu_written(guest, size) != 0;
+    if (!as_submitted::copy_storage(on, size, true, gpu_written)) {
+        storage_as_submitted_count(1, 0);
+        static std::atomic<int> told{0};   // (RX_VK_AS_SUBMITTED_LOG: the first ones, to find what wrote them)
+        static const bool log = getenv("RX_VK_AS_SUBMITTED_LOG") != nullptr;
+        if (log && told++ < 40)
+            logf("vk: as submitted: storage buffer %#llx +%#llx left in place: the GPU writes it", (unsigned long long)addr,
+                 (unsigned long long)size);
+        return {};
+    }
+    const uint64_t at = stream_alloc(size, 256);
+    if (at == UINT64_MAX) return {};
+    if (!memory_read_as_submitted(addr, cur->mapped + at, size)) return {};
+    cur->sb_copies[addr] = {size, view, cur->stream, at};
+    storage_as_submitted_count(0, size);
+    return {cur->stream, at, size, 0};
 }
 /// (longshot) A draw's uniform copies (uniform_range) are read from guest memory together once its descriptors are built, with
 /// pools_mu taken once for all of them (memory_read_as_submitted_many) rather than once a copy: the lock and its release were
@@ -4932,7 +4999,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // (longshot) a storage buffer table's entries (count > 1, Info::global_tables): the ones past the table's
                 // end are whatever the constant buffer holds there, bound only when they look like a buffer
                 const bool plausible = d.count == 1 || (size && size <= (256ull << 20) && host->gpu_guest(base));
-                BufferRef b = addr && plausible ? gpu_buffer_bind(base, n, d.is_written && !bare) : BufferRef{};
+                // ((raiders, T17a) a single read-only one the CPU wrote lately, as submitted: storage_as_submitted)
+                BufferRef b = addr && plausible && d.count == 1 && !d.is_written && !wide_n ? storage_as_submitted(base, n) : BufferRef{};
+                if (!b) b = addr && plausible ? gpu_buffer_bind(base, n, d.is_written && !bare) : BufferRef{};
                 // a table entry's region that does not fit its pool this moment is bound smaller, down to 1 MB, rather than to
                 // nothing: bound to nothing, then bound again the next frame, its reads flip between the data and 0 and the picture
                 // between bright and dark (past what is bound the shaders' search goes on to the page table)
@@ -6751,6 +6820,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
              descs_peak[4].load(), descs_peak[5].load());
     r.used = 0, r.before = 0;
     r.c1_at.reset();   // (its array kept: emptied at every recording's start, it fills again to about the same size)
+    r.sb_copies.clear();   // (raiders, T17a)
     static std::atomic<uint64_t> ub_snap_epochs{0};   // (every recording a number of its own: ub_snap_slot gives out only its copies)
     r.ub_snap_epoch = ++ub_snap_epochs;   // (the uniform copies of the slot's last recording are no longer given out)
     cur = &r;
