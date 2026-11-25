@@ -164,6 +164,11 @@ its size changed; **this section is the reference for later tasks**, not the tab
   `test_movie_tls_slots` (T19), `test_pgo_posix` (T22: dropped for Longshot's `pgo_rt.c` once confirmed on the Deck, the test
   with it), `test_raiders_time` (T22b), `test_raiders_default_skip` (`gpu-hang-level-load`), `test_stall_watch`, and
   `test_ub_index` (`level-lag-and-smear`). Step 4 makes each pass or removes it with its fix.
+- **After step 4 (T22d session 2, 2026-11-25):** `923 passed, 64 failed, 23 skipped in 1319 s` (`work/t22d/suite_step4.log`,
+  the same command). The ten above are gone: nine pass, `test_pgo_posix` was removed with `host/posix/pgo_posix.c` (Longshot's
+  `pgo_rt.c` does it). Of the 64, 62 are the plain-Longshot list above, name for name; `test_env_on` and
+  `test_capture_pool_refresh` were new and are fixed (`477ccf6c`, `fac5d680`; each passes alone). The new
+  `tests/test_raiders_occ_held.py` passes. Step 5 (session 4) runs the suite again and writes this section's final numbers.
 - `test_sampler_admission` failed on plain Longshot's run and passed here: a concurrency check, flaky on this Mac
   (**inferred**: it asserts a single create across threads).
 

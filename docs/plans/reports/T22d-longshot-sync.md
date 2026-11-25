@@ -1,9 +1,10 @@
-# T22d · Upstream sync with Longshot: session 1 (steps 0-3)   (2026-11-24)
+# T22d · Upstream sync with Longshot: sessions 1-2 (steps 0-4)   (2026-11-24)
 
-The fork now merges from Longshot, Hookshot's continuation. This report covers the task's **session 1**: steps 0-3, the
-merge committed with Longshot's side in shared files and our lookups, gates and names re-applied. Steps 4-7 (our Raiders fixes
-onto the new replay, the Deck build, the route and picture checks, the user check) are sessions 2-4 and are **not done**.
-The Deck has not run the synced tree.
+The fork now merges from Longshot, Hookshot's continuation. This report covers the task's **session 1** (steps 0-3: the merge
+committed with Longshot's side in shared files and our lookups, gates and names re-applied) and **session 2** (step 4: our
+Raiders fixes onto the new replay, one commit each; "Step 4" below). Steps 5-7 (the full Mac suite's new baseline, the Deck
+build, the route and picture checks, the user check) are session 4 and are **not done**. The Deck has not built or run the
+synced tree; the changed files were only syntax-checked there.
 
 Every claim is **verified** (the command, file or log line named) unless it says **inferred** or **unknown**.
 
@@ -201,36 +202,131 @@ command, the new names, `switches.def`, and the agent-file rule.
 
 ## Step 4 checklist: our Raiders fixes against the new tree
 
-| Fix | Where it was | Now |
-|---|---|---|
-| T04-T07 per-game layer, lookups, gates | `nx2/`, `host/`, `gpu/vk/` | **ported** (step 3) |
-| T11 NVN device info | `nvn_native.c` | **ported** |
-| T15 handheld Npad style | `nn_hid.c` (auto-merged), `nn_applet.c` | **ported** |
-| T16 saves folder, env lines | `hos_main.c` | **ported** (`test_save_paths`, `test_env_file` pass) |
-| T09a built-in font stand-in | `build.py`, `host/nn_pl_font.c` | **ported** |
-| T13/T17 occlusion counts | `gpu/vk/vk_occlusion.cpp` (ours) | **open**: compiled, no longer called; Longshot has its own queries (`RX_VK_OCC_QUERIES`): port or drop by test |
-| T14 geometry | `vk_draw.cpp` | **open** |
-| T17a UI, mirrors, `memory_gpu_written` | `vk_memory.cpp`, `vk_internal.h`, `vk_draw.cpp`, `parallel_rb_refresh_test.cpp` | **open** (Longshot now has a `memory_gpu_written` of its own, of another meaning) |
-| T17b missing ground, pool log | `vk_memory.cpp`, `vk_draw.cpp`, `nvdrv.c` (auto-merged), `nvn_native.c` | **open** (the `nvdrv.c` half is in) |
-| T17c world flicker with copies | `vk_replay.cpp` | **open** |
-| `level-lag-and-smear` (ub index) | `vk_replay.cpp`, `gpu/vk/ub_index.h` | **open** (the header is unused now) |
-| `gpu-hang-level-load` (Raiders' default skip) | `vk_draw.cpp`, `gpu/vk/raiders_skip.h` | **open** (the header is unused now) |
-| T18 audio | `nn_audio.c`, `hos_sdl.c`, `win32_posix.c` | **open** |
-| T19 movies, TLS slots, `SDK_LIFTED` | `nn_video.c`, `hos_thread.c`; `standalone.py` | `SDK_LIFTED` **ported**; the rest **open** |
-| T20 Deck profile | `make_game.py` | **ported** (`longshot_env.txt`) |
-| T21 pipeline caches, state list | `vk_draw.cpp`, `vk_draw.h`, `make_game.py` | the list **ported**; the cache **open** |
-| T22 PGO on Linux, hot list gate, perf files | `build.py`, `hotlist.py`, `make_game.py` | gate and files **ported**; PGO **dropped** (Longshot's `pgo_rt.c`), to confirm on the Deck |
-| T22b frame cap, Raiders' time log | `nn_vi.c`, `hos_thread.c`, `host/raiders_time.c` | **open** (`raiders_time.c` compiles but is not called) |
+Session 1's table, as session 2 left it. "Ported": re-applied onto Longshot's code, its test passing on the Mac. "Dropped":
+Longshot solved the same problem, shown by its code and its own test. Commits are on `task/T22d-longshot-sync`.
 
-## Acceptance (as far as session 1 reaches)
+| Fix | Where it was | Now | Commit |
+|---|---|---|---|
+| T04-T07 per-game layer, lookups, gates | `nx2/`, `host/`, `gpu/vk/` | **ported** (step 3) | `a1f5316b` |
+| T11 NVN device info | `nvn_native.c` | **ported** (step 3) | `a1f5316b` |
+| T13/T17 occlusion counts | `gpu/vk/vk_occlusion.cpp` (ours) | **ported onto Longshot's queries**; our collector removed | `f118f907` |
+| T14 geometry | none | **nothing to port**: T14 was skipped with no code (`99aeeae5`, `T14-geometry.md`); session 1's "open" was wrong | — |
+| T15 handheld Npad style | `nn_hid.c`, `nn_applet.c` | **ported** (step 3) | `a1f5316b` |
+| T16 saves folder, env lines | `hos_main.c` | **ported** (step 3) | `a1f5316b` |
+| T09a built-in font stand-in | `build.py`, `host/nn_pl_font.c` | **ported** (step 3) | `a1f5316b` |
+| T17 headless frame log | `vk_replay.cpp` | **dropped**: Longshot's `60a4b84c`; our test kept on its names | `a3a03401` |
+| T17a UI: copies as submitted | `vk_draw.cpp`, `vk_memory.cpp`, `vk_internal.h` | uniform half **onto Longshot's snapshot**, storage half **ported** | `ae8f362c` |
+| T17b missing ground: every pool | `vk_memory.cpp` | **ported** (the fix; the pool logs not) | `73cf4c51` |
+| T17c world flicker: met-wait capture | `vk_replay.cpp` | **dropped**: Longshot's `999102a6` | `91c24bc9` |
+| `level-lag-and-smear` (ub index) | `vk_replay.cpp`, `gpu/vk/ub_index.h` | **ported** | `afac2e9c` |
+| `gpu-hang-level-load`: Raiders' default skip | `vk_draw.cpp`, `raiders_skip.h` | **ported** | `21d6d096` |
+| `gpu-hang-level-load`: the stall watch | `vk_draw.cpp`, `stall_watch_policy.h` | **ported** | `f88589db` |
+| T18 audio | `nn_audio.c` | **ported** (the fixes; the output diagnostics not) | `ad844839`, `a9c76a4f` |
+| T19 movies: TLS slots, `SDK_LIFTED` | `hos_thread.c`; `standalone.py` | **ported** (`SDK_LIFTED` in step 3; the video log not) | `97f11a33` |
+| T20 Deck profile | `make_game.py` | **ported** (step 3) | `a1f5316b` |
+| T21 pipeline counts, state list | `vk_draw.cpp`, `vk_draw.h`, `vk_replay.cpp`; `make_game.py` | the list **ported** (step 3); the counts **dropped** (a diagnostic; Longshot's program census counts play's pipelines) | — |
+| T22 PGO on Linux, hot list gate, perf files | `host/posix/pgo_posix.c`, `hotlist.py`, `make_game.py` | gate and files **ported** (step 3); PGO **dropped** for Longshot's `pgo_rt.c`, `run.sh` adapted | `a6a73afc` |
+| T22b frame cap, Raiders' time log | `nn_vi.c`, `hos_thread.c`, `host/raiders_time.c` | **ported** | `d0ed8391` |
+
+## Step 4: the ports (session 2)
+
+Order as the task gives it: what the boot needs (T11, T14), then the picture (T13's occlusion counts with it, T17-T17c,
+`level-lag-and-smear`, `gpu-hang-level-load`), then T18-T22b. Each commit's message has the details; what matters for
+session 4 is below.
+
+### The ten step-4 tests (`mac-test-baseline.md`'s synced section)
+
+| Test | Fix | Result (`.venv/bin/python -I -B tests/<test>.py`, with the `RUN_ALL_ARGS` the suite passes) |
+|---|---|---|
+| `test_as_submitted` | T17a | PASS (rewritten for the new shapes) |
+| `test_pool_list_all` | T17b | PASS (unchanged) |
+| `test_frame_log_offscreen` | T17 | PASS (on Longshot's names) |
+| `test_audio_effects` | T18 | PASS (aux and splitter cases removed: Longshot's `audio_aux_test.c`, `audio_biquad_test.c`) |
+| `test_movie_tls_slots` | T19 | PASS (harness gains the exclusive lock, `hos_game_is`, `hos_guest_range`) |
+| `test_pgo_posix` | T22 | **removed** with `host/posix/pgo_posix.c` |
+| `test_raiders_time` | T22b | PASS |
+| `test_raiders_default_skip` | `gpu-hang-level-load` | PASS (unchanged) |
+| `test_stall_watch` | `gpu-hang-level-load` | PASS (unchanged) |
+| `test_ub_index` | `level-lag-and-smear` | PASS (unchanged) |
+
+New: `tests/test_raiders_occ_held.py` (T13 on Longshot's ring). Longshot tests edited for our ports, each `(raiders)`:
+`test_vk_occlusion_queries.py` (an `occ_held` stub in its fixture), `test_pacing_policy.py` (its present cut starts at
+`frame_period()`), `test_present_trace.py` (two stand-ins), `test_deck_scripts.py` (the PGO variables). Each passes, and so
+does every other test that reads the files these ports changed (`test_ub_*`, `test_audio_*`, `test_met_wait_capture`,
+`test_ub_snapshot_default`, `test_ub_snapshot_gpu_writes`, `test_device_policy`, `test_game_gates`, `test_switch_table`,
+`test_no_network`) but five that fail on plain Longshot on this Mac too (`test_crash_record`, `test_dev_packs`,
+`test_pipeline_tour`, `test_profile_report_names`, `test_tracy_funcs`; the synced section's list).
+
+### Where a port is not what it was
+
+- **T13's occlusion counts.** Longshot counts samples-passed reports with occlusion queries of its own (`RX_VK_OCC_QUERIES`),
+  so our collector (`vk_occlusion.{h,cpp}`) is gone. Its rule fits Ocarina, not Raiders' reader (**inferred** from the code
+  and `M4-first-frame.md` session 5, which found that the reader waits for the timestamp word and then takes the count):
+  Longshot writes "visible" (4096) with its timestamp at the replay and the count over it later, and leaves runs with colour
+  draws at 4096. `occ_held` (`RX_VK_OCC_REAL`, on for a game other than Ocarina) leaves a counted report's words to
+  `occ_collect`, which writes the count, then the timestamp; a query never begun counts 0; runs with colour draws are
+  counted. Ours had a collector thread; Longshot collects as each recording begins. **Unknown** until a Deck run: whether that
+  is soon enough for the ColPaint thread's wait (session 4: the beach tutorial's health, 100/100 in `occ1`; `RX_VK_OCC_LOG=1`
+  gives the lag in recordings). `RX_VK_OCC_LAG` is `GONE`.
+- **T17a's uniform copies are Longshot's snapshot.** Longshot has `RX_VK_UB_SNAPSHOT` with its own guard for ranges the GPU
+  writes in flight (`memory_gpu_written`), on by default on Intel only: "Other GPUs with no mirror (AMD APUs...) keep the
+  default off until it is measured there" (its comment). T17a measured it on the Deck, so `vk_main.cpp` turns it on for a
+  game other than Ocarina without mirrors, after the policy's switches, unless `RX_VK_UB_SNAPSHOT` was set
+  (`as_submitted::uniform_default_on`; the switch is not read outside `device_policy_env`, which `test_device_policy` holds).
+  The storage half is ours, on Longshot's guard instead of our never-cleared page bitmap, and needs the snapshot on (it feeds
+  the guard). **Unknown** until session 4's `ui3s`: whether the region check matches T17a/T17c's numbers on the new guard.
+- **T18 on Longshot's audio.** Longshot added aux with real send and return buffers, splitter destination biquads and an effect
+  order; ours of those are dropped. Re-applied: the released mix's object cleared (gameplay silent without it), delay and
+  the biquad filter effect (in Longshot's order), `RemoveI3dl2Reverb`, the device answers, and three "removable" answers
+  (T13's problem 9).
+- **T19.** Longshot's `AllocateTlsSlot` gained a core-cache alias at Ocarina's `0x84e9f7ac`. Rewriting the function, it is now
+  looked for only for Ocarina (an Ocarina gate that step 3 missed; `hos_game_is` count 49 -> 51 with T22b's).
+- **T22 PGO.** Longshot's `pgo_rt.c` reads the ELF sections and keeps the `HOS_PGO` contract, but looks for `HOS_PGO` (and
+  `RX_VK_PGO_FILE`) in a constructor, before the env file is read; `scripts/deck/run.sh` now also puts those two in the game's
+  environment. **Unknown** until an `RX_PGO=gen` Deck build: that the profile it writes is one `llvm-profdata` reads.
+- **T22b.** Longshot has a frame rate cap menu row that moves the vsync thread with it; `HOS_FPS_CAP` keeps vsync at 60, as
+  Raiders' wait needs. **Unknown**: what the menu row does to Raiders (not looked at; T22c or T23).
+
+### Not ported (diagnostics)
+
+T13's `RX_VK_WATCH_RANGE` storage-binding lines and its readback hash in `vk_replay.cpp` (Longshot has its own watch range on
+buffer copies); `a660f114`'s names of the compute programs left out; T17b's `RX_VK_POOL_LOG` (renderer) and the
+`nvn_native.c` half of `HOS_POOL_LOG` (the `nvdrv.c` half is in); T18's SDL device line, underrun counts and 60 s latency
+line; T19's `HOS_VIDEO_LOG` lifecycle counts; T21's "pipeline compiled in play" lines and totals (no pending task reads
+them; Longshot's program census counts play's pipelines, but only with the census on and only with the play caches).
+Each is in the git history (`git show 72ada26f:<path>`) if a later task needs it.
+
+### The full Mac suite after step 4
+
+`LONGSHOT_VULKAN_HEADERS=/opt/homebrew/include LONGSHOT_SPIRV_HEADERS=/opt/homebrew/include .venv/bin/python -I -B
+tests/run_all.py --jobs 4`: `923 passed, 64 failed, 23 skipped in 1319 s` (`work/t22d/suite_step4.log`). Against session 1's
+`915 passed, 72 failed`: the ten step-4 tests left the failures; 62 failures are the plain-Longshot ones; two were new and are
+fixed: `test_env_on` (three ported switches read the old way: `RX_VK_AS_SUBMITTED_LOG`, `RX_VK_UB_INDEX_CHECK` as
+set-means-on, `HOS_FPS_CAP` with `atoi`) and `test_capture_pool_refresh` (Longshot's fixture cut `refresh_pool_ranges_locked`
+alone, which now calls T17b's `host_pool_list`). Expected after them: 62 failures, all plain Longshot's (**inferred**: the two
+pass alone; no second full run).
+
+### Compile checks
+
+- **Mac:** `clang -fsyntax-only` of `host/nn_audio.c` and `host/nn_vi.c` (with `work/sa/gen` for `a64_suyu.h`): no errors,
+  the same as before the ports. The renderer cannot be checked on the Mac (no VMA headers here).
+- **Deck, in the `raiders-build` container, on a copy of `HEAD` in `/tmp` (removed after):** `clang++ -fsyntax-only` with
+  `build.py`'s renderer flags and the Deck's CPM headers: `vk_replay.cpp`, `vk_draw.cpp`, `vk_main.cpp`, `vk_memory.cpp` no
+  errors; `nn_audio.c`, `nn_vi.c`, `raiders_time.c` no errors; `hos_thread.c` 4 errors, all `no member named 'poll' in
+  'struct GuestContext'` at Longshot's lines 1749 and 1939: `poll` is added by `nx2/rtgen.py` at lift time and the Deck's
+  `work/sa/gen/a64_suyu.h` is from 2026-11-10, before the merge (`grep -c poll` there: 0). Session 4's relift regenerates it.
+  `~/raiders/src` and the Deck's build were not touched. Nothing was linked or run.
+
+## Acceptance (as far as sessions 1-2 reach)
 
 | Command | Output | Result |
 |---|---|---|
 | `git merge-base --is-ancestor 8aa5ab87 HEAD && echo "sync ok"` | `sync ok` | **Met** (the merge commit's parents: `72ada26f`, `8aa5ab87`) |
 | `git merge-base --is-ancestor 78e1112 HEAD && echo "history ok"` | `history ok` | **Met** |
 | `.venv/bin/python -I -B tests/run_all.py` (with the two `LONGSHOT_*_HEADERS`, `--jobs 4`) | `915 passed, 72 failed, 23 skipped in 1324 s` | **Met as the task words it**: every failure explained in `mac-test-baseline.md`'s synced section (62 fail on plain Longshot too; 10 are the step-4 fixes' tests) |
-| `git grep -c 'hos_game_is' -- host gpu nx2 \| awk ...` | `49` | **Met** (23 or more; the renderer's own gates are `vk_game_oot`, 9 more) |
-| `git grep -nE 'hookshot\|HOOKSHOT' -- host gpu nx2 scripts tests games CLAUDE.md \| wc -l` | `81` | **Met**: each hit explained under "The rename" (80 upstream lines, 1 ours for step 4) |
+| The same, after step 4 (session 2, `work/t22d/suite_step4.log`) | `923 passed, 64 failed, 23 skipped in 1319 s` | **Met**: the 10 step-4 failures are gone (9 pass, `test_pgo_posix` removed); 62 are session 1's plain-Longshot list, name for name (`comm` of the two logs' failures); 2 were new, `test_env_on` and `test_capture_pool_refresh`, both fixed after the run (`477ccf6c`, `fac5d680`) and passing alone. The suite was not run again in full after those two |
+| `git grep -c 'hos_game_is' -- host gpu nx2 \| awk ...` | `49`; after step 4 `51` | **Met** (23 or more; the renderer's own gates are `vk_game_oot`, 9 more) |
+| `git grep -nE 'hookshot\|HOOKSHOT' -- host gpu nx2 scripts tests games CLAUDE.md \| wc -l` | `81`; after step 4 `80` | **Met**: each hit explained under "The rename" (80 upstream lines; ours, `ub_index.h`'s header, is `(raiders)` since `afac2e9c`) |
 | `git ls-files \| grep -Ec '^(work\|refs\|\.venv)/'` | `0` | **Met** |
 | `tests/test_no_network.py` | `Ran 6 tests ... OK` | **Met** (the Mac side of "offline"; the run without a non-loopback socket on the synced build is step 6) |
 | `scripts/deck/build.sh A64_HOT_FUNCS=... A64_HOT_CHUNK=1 RX_PGO=...` | not run | **Not reached**: step 5 (session 4), after step 4's ports. The synced tree has not been sent to the Deck |
@@ -248,5 +344,13 @@ command, the new names, `switches.def`, and the agent-file rule.
 - **`scripts/dev/mac_setup.sh` was not re-run** after the merge (refused by this session's permission check: it may install
   packages). `liba64emit` was built before the merge, and Longshot changed `third_party/a64-kit`. Checks that build or load
   it may fail for that reason alone (listed in `mac-test-baseline.md` if so).
-- **Session scope:** the work stops after step 3, as the task's "Sessions and stop rule" plans. The Deck acceptance lines
-  (build, `sync-base1`-`3`, `ui3s`, the user check) are not run.
+- **Session scope:** session 1 stopped after step 3 and session 2 after step 4, as the task's "Sessions and stop rule" plans
+  (session 3 was not needed for step 4). The Deck acceptance lines (build, `sync-base1`-`3`, `ui3s`, the user check) are not
+  run.
+- **Session 2: the checklist had one wrong row.** T14 was listed "open" in `vk_draw.cpp`; T14 was skipped with no code.
+- **Session 2: one Ocarina gate outside step 3.** Longshot's core-cache alias in `AllocateTlsSlot` (`0x84e9f7ac`) was not in
+  step 2's list; it is gated in T19's port (`97f11a33`).
+- **Session 2: fixes ported in a new form, not as they were** (T13 on Longshot's queries, T17a on its snapshot and guard,
+  T18 beside its aux): each says so under "Where a port is not what it was", with what session 4 must check.
+- **Session 2: a compile check on the Deck** in a `/tmp` copy, outside the task's plan for this session, to catch C++
+  errors before session 4's long build. Read only from `~/raiders/deps`; nothing in `~/raiders` changed.
