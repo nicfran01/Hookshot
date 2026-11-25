@@ -1,6 +1,7 @@
 """(raiders, T18) Compile the actual effect code of host/nn_audio.c around authored mix buffers: delay, the biquad filter
-effect, aux, the I3DL2 reverb's removal, the order a mix runs its effects in, the splitter destinations' biquad filters,
-and the device answers the game reads back as floats.
+effect, the I3DL2 reverb's removal, the order a mix runs its effects in (Longshot's order counter, effect_order), a
+released mix's object, the device answers the game reads back as floats, and the effects' "removable" answers. (Aux and
+the splitter destinations' biquads are Longshot's since T22d: tests/audio_aux_test.c, tests/audio_biquad_test.c.)
 
 A disabled or bypassed effect leaves a synthetic buffer exactly as it was; a delay puts an impulse back after its delay
 time; removing an effect frees its slot. No game, SDK, output device or thread is used.
@@ -25,12 +26,10 @@ BLOCKS = (
     "static void apply(", "static void submit(", "static void commit(",
     "static void put_handle(", "static int get_handle(", "static float farg(", "static int mix_index(",
     "static Mix *mix_of(", "static void release_mix(",
-    "static int splitter_index(", "static Splitter *splitter_of(",
     "static Reverb *reverb_of(", "static void add_reverb(", "static void remove_reverb(",
     "static Delay *delay_of(", "static void add_delay(", "static void remove_delay(", "static void delay_set(",
     "static Biquad *biquad_of(", "static void add_biquad(", "static void remove_biquad(",
-    "static Aux *aux_of(", "static void add_aux(", "static void remove_aux(",
-    "static void ret_float(Ctx *c, float f) {", "static void set_split_biquad(",
+    "static void ret_float(Ctx *c, float f) {",
 )
 HLES = (
     "_ZN2nn5audio8AddDelayEPNS0_19AudioRendererConfigEPNS0_9DelayTypeEPvmPNS0_10SubMixTypeENS_8TimeSpanEi",
@@ -49,17 +48,15 @@ HLES = (
     "_ZN2nn5audio22SetBiquadFilterEnabledEPNS0_16BiquadFilterTypeEb",
     "_ZN2nn5audio21IsBiquadFilterEnabledEPKNS0_16BiquadFilterTypeE",
     "_ZN2nn5audio24SetBiquadFilterParameterEPNS0_16BiquadFilterTypeERKNS0_22TBiquadFilterParameterIfEE",
-    "_ZN2nn5audio6AddAuxEPNS0_19AudioRendererConfigEPNS0_7AuxTypeEPNS0_10SubMixTypeEPvS7_m",
-    "_ZN2nn5audio13SetAuxEnabledEPNS0_7AuxTypeEb",
-    "_ZN2nn5audio12IsAuxEnabledEPKNS0_7AuxTypeE",
-    "_ZN2nn5audio9RemoveAuxEPNS0_19AudioRendererConfigEPNS0_7AuxTypeEPNS0_10SubMixTypeE",
     "_ZN2nn5audio14AddI3dl2ReverbEPNS0_19AudioRendererConfigEPNS0_15I3dl2ReverbTypeEPvmPNS0_10SubMixTypeEi",
     "_ZN2nn5audio17RemoveI3dl2ReverbEPNS0_19AudioRendererConfigEPNS0_15I3dl2ReverbTypeEPNS0_10SubMixTypeE",
-    "_ZN2nn5audio32SetSplitterBiquadFilterParameterEPNS0_12SplitterTypeEiPNS0_10SubMixTypeEiRKNS0_22TBiquadFilterParameterIfEE",
     "_ZN2nn5audio26SetAudioDeviceOutputVolumeEPKNS0_15AudioDeviceNameEf",
     "_ZN2nn5audio26GetAudioDeviceOutputVolumeEPKNS0_15AudioDeviceNameE",
     "_ZN2nn5audio34GetAudioRendererVoiceDropParameterENS0_19AudioRendererHandleE",
     "_ZN2nn5audio36AcquireAudioOutputDeviceNotificationEPNS_2os11SystemEventE",
+    "_ZN2nn5audio16IsDelayRemovableEPKNS0_9DelayTypeE",
+    "_ZN2nn5audio21IsCompressorRemovableEPKNS0_14CompressorTypeE",
+    "_ZN2nn5audio18IsCaptureRemovableEPKNS0_11CaptureTypeE",
 )
 
 
@@ -82,8 +79,6 @@ def main():
     effects = source[source.index("/* ---- I3DL2 reverb (on a sub mix"):source.index("/* ---- the mixer")]
     queue = source[source.index("enum { OP_VOICE_RELEASE"):source.index("static int64_t last_update_ns;")]
     device = source[source.index("static float device_volume"):source.index("static void ret_float(Ctx *c, float f);")]
-    render = helper.block(source, "static void render_voice(")
-    split_filter = helper.block(render, "if (s->bq_on[d][0] || s->bq_on[d][1])")
     actual = ["\n".join(constants), types, """
 static Voice voices[MAX_VOICES];
 static Mix mixes[MAX_MIXES];
@@ -94,10 +89,6 @@ static void ret_float(Ctx *c, float f);
 """, effects, queue, device]
     actual.extend(helper.block(source, marker) for marker in BLOCKS)
     actual.extend(helper.block(source, "HLE(" + name + ")") for name in HLES)
-    # The splitter path's filter as render_voice runs it, on one destination of one splitter.
-    actual.append("static void split_filter(Splitter *s, int d, Voice *v, float out[MAX_CH][FRAME], float (**result)[FRAME]) {\n"
-                  "    float (*src)[FRAME] = out;\n    static float filtered[MAX_CH][FRAME];\n    " + split_filter +
-                  "\n    *result = src;\n}")
     flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
     with tempfile.TemporaryDirectory(prefix="audio-effects-") as temporary:
         folder = Path(temporary)
