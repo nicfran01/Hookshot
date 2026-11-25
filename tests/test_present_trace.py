@@ -140,6 +140,11 @@ def main():
     enable = block(source, "int hos_vi_present_trace_enabled(") if "int hos_vi_present_trace_enabled(" in source else ""
     helper = block(source, "static void present_trace(") if "static void present_trace(" in source else ""
     actual = block(source, "void hos_vi_native_presented(")
+    # (raiders, T22b) the pacing's period (HOS_FPS_CAP unset: the display's) and Raiders' time log, when the present has them
+    if "frame_period()" in actual:
+        helper = "static int64_t frame_period(void) { return 1000000000LL / fps_max() * present_interval; }\n" + helper
+    if "raiders_time_presented(now)" in actual:
+        helper = "void raiders_time_presented(int64_t now) { (void)now; }\n" + helper
     present = block(native, "NV(nvnQueuePresentTexture) {")
     states = []
     with tempfile.TemporaryDirectory(prefix="present-trace-") as tmp:

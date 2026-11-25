@@ -127,7 +127,9 @@ def compile_run(cc, tmp, name, source, defines, runs, with_time_c=False):
     src = Path(tmp, name + ".c")
     src.write_text(source)
     exe = Path(tmp, name)
-    cmd = [cc, "-std=gnu11", "-O1", "-Wall", "-Werror", "-Wno-unused-function", "-I", tmp, "-o", str(exe), str(src)]
+    # (the stand-in hos.h first; then host/, from which raiders_time.c's "../gpu/vk/compat/longshot_env.h" is found)
+    cmd = [cc, "-std=gnu11", "-O1", "-Wall", "-Werror", "-Wno-unused-function", "-I", tmp, "-I", str(ROOT / "host"), "-o", str(exe),
+           str(src)]
     if with_time_c:   # (a copy beside the stand-in hos.h: "hos.h" is looked for beside the file first)
         Path(tmp, "raiders_time.c").write_text(TIME_C.read_text())
         cmd.append(str(Path(tmp, "raiders_time.c")))
@@ -160,7 +162,7 @@ def main():
     # (the calls into it: GetSystemTick and the present)
     tick = block((ROOT / "host" / "hos_thread.c").read_text(), "HLE(_ZN2nn2os13GetSystemTickEv)")
     check("raiders_time_clock_read(c);" in tick and "(raiders" in tick, "GetSystemTick does not pass its caller to raiders_time.c")
-    present = block(vi_c, "void hos_vi_native_presented(void) {")
+    present = block(vi_c, "void hos_vi_native_presented(const int64_t phases[4]) {")
     check("raiders_time_presented(now);" in present, "the present does not call raiders_time.c")
     check("period = frame_period()" in present, "the present's pacing is not frame_period()")
     check("1000000000LL / fps_max();" in block(vi_c, "static DWORD WINAPI vsync_main"), "the vsync thread is not at fps_max()")
@@ -175,7 +177,10 @@ def main():
         compile_run(a.cc, tmp, "time_other", TIME_MAIN, {"BUILD": '"e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"'},
                     [(["30", "0"], log)], with_time_c=True)   # (another game's build: nothing, whatever is set)
 
-        vi = "\n".join(["static volatile int present_interval = 1;", block(vi_c, "static int fps_max(void) {"),
+        # (fps_max: Longshot's follows the menu's cap (fps_refresh); unset, 60, as the vsync thread runs. The cap's own rule is
+        # this test's)
+        check("return fps_now;" in block(vi_c, "static int fps_max(void) {"), "fps_max no longer returns the menu's cap")
+        vi = "\n".join(["static volatile int present_interval = 1;", "static int fps_max(void) { return 60; }",
                         block(vi_c, "static int fps_cap(void) {"), block(vi_c, "static int64_t frame_period(void) {")])
         cap = CAP_MAIN.replace("@VI@", vi)
         compile_run(a.cc, tmp, "cap_raiders", cap, {"GAME": '"raiders"'}, [

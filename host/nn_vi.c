@@ -657,6 +657,27 @@ static void present_trace(int64_t frame, int64_t now, const int64_t phases[4]) {
         flushed = now;
     }
 }
+/* (raiders, T22b) HOS_FPS_CAP=<30-59>: a true frame cap below 60, for Raiders. The native window's acquire and present are
+   paced to 1 / cap; the vsync thread stays at fps_max(), because the game's own wait (f_831d8460) looks for 60ths. Raiders
+   steps a fixed 1/60 s a frame, so under the cap it runs at cap / 60 speed (docs/plans/reports/BLOCKER-T22b-2026-11-23.md).
+   Unset, out of range or another game: 0, no cap (Ocarina unchanged) */
+static int fps_cap(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("HOS_FPS_CAP");
+        const int want = e ? atoi(e) : 0;
+        v = want >= 30 && want <= 59 && hos_game_is("raiders") ? want : 0;
+        if (v) hos_log("vi: frame cap %d fps (HOS_FPS_CAP): the window's acquire and present paced to it, vsync at %d", v, fps_max());
+        else if (e) hos_log("vi: HOS_FPS_CAP=%s ignored (30-59, Raiders only)", e);
+    }
+    return v;
+}
+/* (raiders, T22b) the time between presents the pacing holds: the display's interval(s) at fps_max(), or 1 / HOS_FPS_CAP when
+   that is longer */
+static int64_t frame_period(void) {
+    const int64_t game = 1000000000LL / fps_max() * present_interval, cap = fps_cap() ? 1000000000LL / fps_cap() : 0;
+    return cap > game ? cap : game;
+}
 void hos_vi_native_presented(const int64_t phases[4]) {
     static long long scan_n;
     scan_dt(++scan_n);
@@ -667,7 +688,9 @@ void hos_vi_native_presented(const int64_t phases[4]) {
     }
     const int64_t now = hos_now_ns();
     realtime_step(now);   /* (first: it reads the menu's cap, fps_refresh) */
-    const int64_t period = 1000000000LL / fps_max() * present_interval;
+    void raiders_time_presented(int64_t now);   /* (raiders, T22b) host/raiders_time.c: Raiders' time log, by its build id */
+    raiders_time_presented(now);
+    const int64_t period = frame_period();   /* (raiders, T22b) HOS_FPS_CAP */
     /* (behind by more than a frame: the next one is paced from now, with no burst to catch up) */
     next_frame_at = next_frame_at && now - next_frame_at < period ? next_frame_at + period : now + period;
     {   /* (the display queue: this frame is shown one interval after the last, or now when the display waits) */

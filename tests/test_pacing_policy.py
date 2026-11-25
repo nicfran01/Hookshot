@@ -260,9 +260,11 @@ def source_cuts():
         "[[maybe_unused]] " + between(host, "static int64_t next_frame_at", "static volatile LONG64 presents;"),
         block(host, "int hos_vi_native_interval("),
         between(host, "static int64_t shown_at", "/* (mkw-recomp) MKW's frame pacer"),
+        # ((raiders, T22b) the present's period is frame_period(), HOS_FPS_CAP's for Raiders (tests/test_raiders_time.py); for
+        # this game, unset, the display's as before)
+        "static int64_t frame_period(void) { return 1000000000LL / fps_max() * present_interval; }",
         "void schedule_show(int64_t now) {",
-        between(host, "    const int64_t period = 1000000000LL / fps_max() * present_interval;",
-                "    const int64_t n = InterlockedIncrement64(&presents);"),
+        between(host, "    const int64_t period = frame_period();", "    const int64_t n = InterlockedIncrement64(&presents);"),
         "}",
         block(host, "static float text_scale("),
         block(host, "static float camera_scale("),
