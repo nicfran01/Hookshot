@@ -832,6 +832,33 @@ void page_table_census_log(const char* when) {
 /// Refresh the guest's pool table (no Vulkan work: pools are imported as they are used)
 std::atomic<int64_t> memsync_lock_wait_ns{0};
 std::atomic<int64_t> memsync_part_ns[3];
+namespace {
+/// (raiders, T17b) Every pool the host has, into `list` (grown as needed); the count. host->gpu_pools writes at most the
+/// list's length and returns how many it wrote, so a full list is asked again, twice as long. The list was 8192 long: Raiders
+/// has ~8,800 pools live in the hub and 9,515 after a level, and the pools past the 8192th (the highest addresses) left the
+/// table while the game still drew from them. A lookup missing every cache then found no pool, and the draws whose index
+/// buffer was there were left out (vk_draw.cpp): the ground missing after the gear menu, world flicker. At most kPoolListMax
+constexpr size_t kPoolListMax = 1u << 20;
+template <class Get>
+int read_pool_list(std::vector<std::array<uint64_t, 2>>& list, Get get) {
+    if (list.empty()) list.resize(8192);
+    for (;;) {
+        const int n = get(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size());
+        if (n < (int)list.size() || list.size() >= kPoolListMax) return std::max(0, std::min(n, (int)list.size()));
+        list.resize(list.size() * 2);
+    }
+}
+int host_pool_list(std::vector<std::array<uint64_t, 2>>& list) {
+    const size_t was = list.size();
+    const int n = read_pool_list(list, [](uint64_t (*out)[2], int max) { return host->gpu_pools(out, max); });
+    if (list.size() > was && was) {
+        static std::atomic<int> told{0};
+        if (told++ < 8) logf("vk: %d pools: the list of the host's pools grown to %zu", n, list.size());
+    }
+    return n;
+}
+} // namespace
+
 void memory_sync() {
 #ifdef TRACY_ENABLE
     HT_SCOPE("memory_sync");
@@ -848,7 +875,7 @@ void memory_sync() {
     if (g == generation) return;
     generation = g;
     static thread_local std::vector<std::array<uint64_t, 2>> list(8192);
-    const int n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size());
+    const int n = host_pool_list(list);   // ((raiders, T17b) all of them: read_pool_list)
     std::vector<GuestPool> next;
     next.reserve(n > 0 ? (size_t)n : 0);
     for (int i = 0; i < n; i++) {
@@ -1614,7 +1641,7 @@ void refresh_pool_ranges_locked() {   // (cap_ranges_mu held)
     initialized = true;
     pool_cap_gen = g, pool_cap_built = captures_made;
     static std::vector<std::array<uint64_t, 2>> list(8192);
-    const int n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size());
+    const int n = host_pool_list(list);   // ((raiders, T17b) all of them: read_pool_list)
     std::vector<std::pair<uint64_t, uint64_t>> v;
     std::unordered_map<uint64_t, uint64_t> seen;
     v.reserve((size_t)std::max(n, 0));
