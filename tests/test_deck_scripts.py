@@ -73,6 +73,18 @@ class DeckScriptTests(unittest.TestCase):
             r = subprocess.run([bash, str(DECK / "run.sh")] + argv, capture_output=True, text=True, env=env, timeout=30)
             self.assertEqual(r.returncode, 2, (argv, r.stderr))   # (usage: before any SSH)
 
+    def test_the_run_gives_the_profile_runtimes_their_file(self):   # (raiders, T22d)
+        # (host/pgo_rt.c reads HOS_PGO in a constructor, before the game reads env.txt: the variable goes into its
+        # environment as well, and RX_VK_PGO_FILE for the renderer's copy)
+        run = (DECK / "run.sh").read_text(encoding="utf-8")
+        self.assertIn('case $kv in HOS_PGO=?*|RX_VK_PGO_FILE=?*) pgo_env+=("$kv") ;; esac', run)
+        launch = run[run.index('(cd "$(dirname "$exe")" && env HOS_ENV_FILE="$run/env.txt"'):]
+        launch = launch[:launch.index("\n")]
+        self.assertLess(launch.index('${pgo_env[@]+"${pgo_env[@]}"}'), launch.index("timeout --kill-after"))
+        pgo = (ROOT / "host" / "pgo_rt.c").read_text(encoding="utf-8")
+        self.assertIn("__attribute__((constructor)) static void pgo_start(void) {", pgo)
+        self.assertIn("const char *e = getenv(PGO_ENV);", pgo)
+
     def test_the_run_passes_args_after_its_own(self):
         bash, timeout = shutil.which("bash"), shutil.which("timeout")
         if not bash or not timeout:

@@ -97,6 +97,12 @@ fi
         echo "$kv"
     done
 } > "$run/env.txt"
+# (T22d) the profile runtimes (host/pgo_rt.c, and the renderer's copy) look for HOS_PGO / RX_VK_PGO_FILE in a constructor,
+# before the game reads env.txt: those two go into its environment too
+pgo_env=()
+for kv in "$@"; do
+    case $kv in HOS_PGO=?*|RX_VK_PGO_FILE=?*) pgo_env+=("$kv") ;; esac
+done
 if [ "$window" = 1 ]; then
     export DISPLAY=${DISPLAY:-:0} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
     # (raiders, T13) Desktop Mode is Plasma on Wayland: over SSH, SDL finds neither display without WAYLAND_DISPLAY
@@ -112,7 +118,7 @@ c = subprocess.call(sys.argv[2:])
 open(sys.argv[1], "w").write("%d\n" % resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
 sys.exit(c if c >= 0 else 128 - c)' "$run/peak_rss_kb.txt")
 set +e
-(cd "$(dirname "$exe")" && HOS_ENV_FILE=$run/env.txt ${peak[@]+"${peak[@]}"} timeout --kill-after=15 "$secs" "$exe" \
+(cd "$(dirname "$exe")" && env HOS_ENV_FILE="$run/env.txt" ${pgo_env[@]+"${pgo_env[@]}"} ${peak[@]+"${peak[@]}"} timeout --kill-after=15 "$secs" "$exe" \
     ${args[@]+"${args[@]}"} --user "$user" ${more[@]+"${more[@]}"}) > "$run/longshot_log.txt" 2>&1 < /dev/null &
 game=$!
 tree() { echo "$1"; local k; for k in $(pgrep -P "$1"); do tree "$k"; done; }
