@@ -577,6 +577,22 @@ void gpu_time_end(Recording& r) {
     if (gtl_on()) gtl_submit_ns[r.slot] = gtl_now();   // (the submit follows at once: submit_recording)
 }
 
+// (raiders, T13) RX_VK_OCC_REAL: the samples-passed reports as a game that waits for them reads them. Splatoon Raiders counts
+// the pixels of each paint unit (ColPaint: a reset, one draw, a report) and works out the ink under the player from the
+// counts; its reader waits for the report's timestamp word to be non-zero, then takes the count. Longshot's rule (below) writes
+// "visible" (4096) with its timestamp at the replay and the count over it later: the reader took the 4096, and the ground read
+// as enemy ink (slow walk, health drain, no swimming in one's own ink; M4-first-frame.md session 5). Held, a counted report's
+// words are left for occ_collect, which writes the count and the timestamp together once the run's queries are done (a query
+// never begun counts 0: its draw drew nothing); a run with no query reads 0; and runs with colour draws are counted too
+// (occ_all). On for a game other than Ocarina; RX_VK_OCC_REAL=0: Longshot's rule, =1: held for any game
+bool occ_held() {
+    static const bool on = [] {
+        if (const char* e = getenv("RX_VK_OCC_REAL")) return atoi(e) != 0;
+        return !vk_game_oot.load(std::memory_order_relaxed);
+    }();
+    return on;
+}
+
 // (longshot) Real occlusion counts (on unless RX_VK_OCC_QUERIES=0; from Hookshot's draft by jordanella). Ocarina of Time
 // reads its z-prepass samples-passed reports back on the CPU a frame or two later and leaves out of its draw lists the
 // objects whose count was 0 (RX_VK_OCC_QUERIES's row in switches.def); with every report reading 4096 nothing was ever left out. Each draw from
@@ -598,6 +614,7 @@ struct OccReport {
     uint64_t value, part;    // (the submission they go out in (rec_cur_value at the report), and the recording count then)
     bool color = false;      // (a draw of the run writes colour)
     uint64_t seq = 0;        // (the slot's report sequence then: occ_slots)
+    bool held = false;       // ((raiders) its words not written by the replay: occ_collect writes count and timestamp, occ_held)
 };
 std::deque<OccReport> occ_pending;   // (in report order; the replay thread's)
 // (queries read, waiting to be reset until the GPU has finished the submission they went out in: its timeline value. The
@@ -766,12 +783,21 @@ uint64_t occ_slot_next(uint64_t addr) {
 }
 /// A report written by the replay (any counter: the slot's sequence moves on), and the count of its run to come, at
 /// value (rec_cur_value: the submission its queries go out in. Not the last begin_recording's value: a present's and
-/// frame generation's recordings begin with their own)
-void occ_reported(const OccRun& run, uint64_t addr, uint64_t ts, bool flag_written, uint64_t value) {
-    if (!occ_pool) return;
+/// frame generation's recordings begin with their own). ((raiders) Called before the replay writes the report: true, the
+/// report is held (occ_held), and the replay leaves its words to occ_collect)
+bool occ_reported(const OccRun& run, uint64_t addr, uint64_t ts, bool flag_written, uint64_t value) {
+    if (!occ_pool) return false;
     const uint64_t seq = occ_slot_next(addr);
+    const bool held = occ_held() && run.n && run.counted && !flag_written;   // ((raiders) occ_held)
     if (run.n)
-        occ_pending.push_back({run.counted && !flag_written ? addr : 0, ts, run.first, run.n, value, rec_part_next, run.color, seq});
+        occ_pending.push_back({run.counted && !flag_written ? addr : 0, ts, run.first, run.n, value, rec_part_next, run.color, seq,
+                               held});
+    return held;
+}
+/// (raiders, T13) What a samples-passed report reads when the replay writes it: a counted run with no query (its draws were
+/// discarded or not rendered, or it had none) drew nothing, 0, when the reports are held (occ_held); else fixed (4096)
+uint64_t occ_replay_value(const OccRun& run, uint64_t fixed) {
+    return occ_pool && occ_held() && run.counted && !run.n ? 0 : fixed;
 }
 /// A samples-passed report the replay has not reached yet (its queue stopped at an event wait): "visible" now, so the game
 /// never reads an older count there in the meantime; an older count still waiting for the slot is not written
@@ -868,11 +894,29 @@ void occ_collect() {
             if (!got[2 * i + 1]) all = false;   // (its draw did not draw: its query never begun, unknown)
             else sum += got[2 * i];
         }
-        if (o.addr && all) {
+        static const bool dry = env_on("RX_VK_OCC_DRY");   // (a test: the queries made and read, the reports left at 4096)
+        if (o.held) {
+            // ((raiders, T13) occ_held: the count (a query never begun: 0) and the timestamp written together, now. Unless the
+            // slot was reported into again since; a slot whose table entry was taken by another is written while its
+            // timestamp still reads 0: nothing has reported there since the game cleared it, and the game may be waiting)
             uint64_t ts = 0;
             host->gpu_read(o.addr + 8, &ts, 8);
             const OccSlot& e = occ_slot(o.addr);
-            static const bool dry = env_on("RX_VK_OCC_DRY");   // (a test: the queries made and read, the reports left at 4096)
+            if (e.addr == o.addr ? e.seq == o.seq : ts == 0) {
+                const uint64_t count = dry ? kOccVisible : sum;
+                guest_cpu_write(o.addr, &count, 8);   // (the count first: the game reads it once the timestamp is there)
+                guest_cpu_write(o.addr + 8, &o.ts, 8);
+                (sum ? occ_st.real : occ_st.zero)++;
+                occ_st.sum += sum, occ_st.small += sum && sum < 64;
+                if (o.color) (sum ? occ_st.creal : occ_st.czero)++;
+                occ_st.lag += rec_part_next - o.part;
+            } else {
+                occ_st.stale++;
+            }
+        } else if (o.addr && all) {
+            uint64_t ts = 0;
+            host->gpu_read(o.addr + 8, &ts, 8);
+            const OccSlot& e = occ_slot(o.addr);
             if (ts == o.ts && e.addr == o.addr && e.seq == o.seq) {
                 if (!dry) guest_cpu_write(o.addr, &sum, 8);
                 (sum ? occ_st.real : occ_st.zero)++;
@@ -943,7 +987,7 @@ void occ_copy_part(VkCommandBuffer cmd) {
 /// RX_VK_OCC_QUERIES=2: the runs with colour draws counted too (occ_take)
 bool occ_all() {
     static const bool on = getenv("RX_VK_OCC_QUERIES") && atoi(getenv("RX_VK_OCC_QUERIES")) == 2;
-    return on;
+    return on || occ_held();   // ((raiders, T13) a held game's counts are read as counts: Raiders' paint units may draw colour)
 }
 /// A draw's query while a run counts
 void occ_take(NvnState& s, DrawArgs& da) {
@@ -1830,7 +1874,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             // ground and the haze brightened over the whole picture (one-frame flicker, most of it at load-in; 30-52 per 2,700
             // frames in Kokiri, 4-6 with this, RX 7900 GRE). RX_VK_OCC_FIXED=<n>: that value; -1: the per-draw count as before
             static const int64_t occ_fixed = getenv("RX_VK_OCC_FIXED") ? atoll(getenv("RX_VK_OCC_FIXED")) : 4096;
-            const uint64_t rec[2] = {samples ? (occ_fixed >= 0 ? (uint64_t)occ_fixed : s.samples_passed) : 0, ns * 12 / 625};
+            const uint64_t rec[2] = {samples ? occ_replay_value(occ_run, occ_fixed >= 0 ? (uint64_t)occ_fixed : s.samples_passed) : 0,
+                                     ns * 12 / 625};   // ((raiders) occ_replay_value: 0 for a held game's run with no query)
+            // ((raiders, T13) a held report (occ_held) is left to occ_collect, count and timestamp together: asked first)
+            const bool held = occ_reported(occ_run, c.addr, rec[1], flag_written, rec_cur_value);
             if (dump_on())
                 logf("vk: dump-op %03d REPORT_COUNTER type %d at %#llx: %llu", dump_seq(), (int)c.type,
                      (unsigned long long)c.addr, (unsigned long long)rec[0]);
@@ -1840,11 +1887,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             // the same words, depending on how far the GPU was: extra clears of the HDR target, black frames at random;
             // and its late write could undo the game's next request. No pass ends for it either.)
             if (flag_written) guest_cpu_write(c.addr + 8, rec + 1, 8);
-            else guest_cpu_write(c.addr, rec, sizeof rec);
+            else if (!held) guest_cpu_write(c.addr, rec, sizeof rec);
             memory_cpu_owned(host->gpu_guest(c.addr), sizeof rec);   // (vk_memory.cpp: kept out of the mirrors' write-backs)
             // (longshot) the GPU's count over it once its queries are done (occ_collect); a run whose count is not known is only
-            // freed. The slot's report sequence moves on with every report
-            occ_reported(occ_run, c.addr, rec[1], flag_written, rec_cur_value);
+            // freed. The slot's report sequence moves on with every report (occ_reported, above: (raiders) before the write)
             break;
         }
         case NOP_RESET_COUNTER: {

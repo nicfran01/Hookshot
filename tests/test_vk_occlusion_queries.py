@@ -133,6 +133,8 @@ int guest_cpu_write(uint64_t a, const void* s, uint64_t n) { uint64_t v = 0; std
 void memory_cpu_owned(uint64_t, uint64_t) {}
 bool env_on(const char*) { return false; }
 bool occ_queries_on() { return true; }
+bool occ_held_on = false;   // ((raiders, T13) vk_replay.cpp's occ_held: Longshot's rule here; tests/test_raiders_occ_held.py: held)
+bool occ_held() { return occ_held_on; }
 void occ_draw_counts(uint64_t out[3]);
 int resets = 0, reads = 0;
 // (the rule: a query is reset from the host only once the submission it went out in has completed on the GPU, its
