@@ -46,6 +46,7 @@
 #include "vk_game.h"          // ((raiders) the default program skip is Ocarina's)
 #include "as_submitted_policy.h"   // (raiders, T17a: copies as submitted without mirrors)
 #include "raiders_skip.h"         // (raiders: the default RX_VK_SKIP_PROG)
+#include "stall_watch_policy.h"   // (raiders: RX_VK_STALL_SEC)
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
@@ -5713,6 +5714,8 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind) {
     set_checkpoint(cmd, i, seq);
 }
 
+namespace { void stall_watch_start(); }   // ((raiders) RX_VK_STALL_SEC: below)
+
 void buffer_markers_init() {
     if (!vkCmdWriteBufferMarkerAMD) return;
     const VkDeviceSize size = 8ull << 16;
@@ -5751,6 +5754,7 @@ void buffer_markers_init() {
     marker_buffer = buffer;
     marker_words = (volatile uint32_t*)words;
     logf("vk: RX_VK_CHECKPOINTS: VK_AMD_buffer_marker, a marker before each draw and dispatch (memory type %u)", type);
+    stall_watch_start();   // (raiders)
 }
 
 namespace {
@@ -5778,6 +5782,34 @@ void buffer_markers_report() {
     const uint32_t end = std::max(start, stuck.empty() ? start + 8 : std::min(stuck.front(), start + 16));
     for (uint32_t s = start; s && s <= end && s <= n; s++) line(s == last_done ? "RUNNING after" : "running", s);
     for (size_t j = 0; j < stuck.size() && j < 12; j++) line("reached, earlier work unfinished", stuck[j]);
+}
+
+// (raiders) RX_VK_STALL_SEC (stall_watch_policy.h): the markers' report while the process is still alive, once the GPU
+// has sat in the same work that long. On the Deck amdgpu resets the ring after 5 s, and the game can be ended before a
+// call returns VK_ERROR_DEVICE_LOST, when checkpoints_report runs (t21-play-crash1 left no report). Sequence numbers are
+// handed out at recording, not in the GPU's order: progress is any marker newly finished
+void stall_watch_start() {
+    namespace sw = stall_watch;
+    const double sec = sw::seconds(getenv("RX_VK_STALL_SEC"));
+    if (sec <= 0 || !marker_words) return;
+    logf("vk: RX_VK_STALL_SEC: the markers reported once the GPU has sat in the same work for %.1f s", sec);
+    std::thread([sec] {
+        const auto t0 = std::chrono::steady_clock::now();
+        sw::Markers markers;
+        sw::Clock clock;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            const auto word = [](uint32_t s, uint32_t k) { return marker_words[2 * ((s - 1) & 0xFFFF) + k] == s; };
+            const sw::Look l = markers.look(checkpoint_n.load(), [&](uint32_t s) { return word(s, 0); },
+                                            [&](uint32_t s) { return word(s, 1); });
+            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            if (!clock.update(l, now, sec)) continue;
+            logf("vk: GPU stall: no draw or dispatch finished for %.1f s (at %.1f s of the run); %u markers reached with "
+                 "their earlier work unfinished, the first %u", now - clock.since, now, l.stuck, l.first_stuck);
+            buffer_markers_report();
+            if (host && host->log_flush) host->log_flush();
+        }
+    }).detach();
 }
 } // namespace
 
