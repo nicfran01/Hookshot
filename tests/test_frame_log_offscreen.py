@@ -1,7 +1,9 @@
 """(raiders, T17) RX_VK_FRAME_LOG in a headless run: do_present's offscreen present returned before present_image, so
 present_out's frame-time line was never written and the file stayed empty (the Deck's scripted runs are headless). The CSV
-is one function, frame_time_log, called by present_out and by do_present when offscreen. Checked as text (both calls, the
-offscreen one before the return) and by compiling the function itself with a driver that presents three times. No GPU.
+is one function, called by the windowed present's end and by do_present when offscreen. Since T22d it is Longshot's
+frame_log_present (60a4b84c, the same fix), called from present_finish; tests/test_frame_log_headless.py compiles the
+writer but leaves the call sites alone, which the Deck's runs depend on. Checked as text (both calls, the offscreen one
+before the return) and by compiling the function itself with a driver that presents three times. No GPU.
 
     python -I -B tests/test_frame_log_offscreen.py [--cxx clang++]
 """
@@ -25,16 +27,16 @@ def function(head):
     return replay[start:replay.index("\n}\n", start) + 3]
 
 
-log = function("static void frame_time_log() {")
+log = function("void frame_log_present() {")
 assert 'getenv("RX_VK_FRAME_LOG")' in log, "frame_time_log does not open RX_VK_FRAME_LOG"
-out = function("static void present_out(uint32_t index, std::unique_lock<std::mutex>& qk) {")
-assert "frame_time_log();" in out, "present_out no longer writes the frame-time line"
-assert 'getenv("RX_VK_FRAME_LOG")' not in out, "present_out has a second copy of the frame-time line"
-present = function("void do_present(const nvn_tex* t, const int crop[4]) {")
-offscreen = present.index("if (dev.offscreen) frame_time_log();")
+out = function("void present_finish(VkResult res, bool on_presenter) {")
+assert "frame_log_present();" in out, "present_finish no longer writes the frame-time line"
+assert 'getenv("RX_VK_FRAME_LOG")' not in out, "present_finish has a second copy of the frame-time line"
+present = function("void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {")
+offscreen = present.index("if (dev.offscreen) frame_log_present();")
 ret = present.index("if (dev.offscreen || interpolated) return;")
 assert offscreen < ret, "the offscreen frame-time line comes after do_present's offscreen return"
-assert replay.index("static void frame_time_log() {") < replay.index("void do_present(const nvn_tex* t, const int crop[4]) {")
+assert replay.count('getenv("RX_VK_FRAME_LOG")') == 2, "another writer of RX_VK_FRAME_LOG"   # (the check and the open)
 
 cxx = shutil.which(a.cxx)
 if not cxx:
@@ -43,7 +45,7 @@ if not cxx:
 with tempfile.TemporaryDirectory() as tmp:
     src, exe, csv = Path(tmp, "t.cpp"), Path(tmp, "t"), Path(tmp, "frames.csv")
     src.write_text("#include <chrono>\n#include <cstdio>\n#include <cstdlib>\n#include <thread>\n" + log +
-                   "int main() {\n    for (int i = 0; i < 3; i++) { frame_time_log(); "
+                   "int main() {\n    for (int i = 0; i < 3; i++) { frame_log_present(); "
                    "std::this_thread::sleep_for(std::chrono::milliseconds(20)); }\n    return 0;\n}\n")
     r = subprocess.run([cxx, "-std=c++17", "-o", str(exe), str(src)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
