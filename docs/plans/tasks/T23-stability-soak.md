@@ -13,9 +13,10 @@ checking: suspend/resume, the Steam overlay, switching to Desktop Mode, low batt
 ## Read first
 - `CLAUDE.md`; `docs/plans/04-steam-deck.md` §1, §6; reports `T20-memory.md`, `T21-shader-caches.md`,
   `T22-performance.md`
-- `docs/development.md` "The GPU" (`RX_VK_HANG_DUMP` is Windows-only: note it), `RX_VK_SKIP_CODE`,
-  `RX_VK_MESH_NOCULL`, `RX_VK_VALIDATION`, `RX_VK_CHECKPOINTS`
-- `docs/swapchain-recovery.md`; `gpu/vk/vk_hangdump.cpp` header; `readme.md` "If something goes wrong"
+- `gpu/vk/switches.def` and `docs/dev/reference/switches.md` (once `docs/development.md` "The GPU";
+  `RX_VK_HANG_DUMP` is Windows-only: note it), `RX_VK_SKIP_CODE`, `RX_VK_MESH_NOCULL`, `RX_VK_VALIDATION`, `RX_VK_CHECKPOINTS`
+- `git show 72ada26f:docs/swapchain-recovery.md` (Longshot removed it in `068fb8eb`); `gpu/vk/vk_hangdump.cpp` header;
+  `docs/user/common-issues.md` (once `readme.md` "If something goes wrong")
 
 ## Scope
 1. A soak protocol and a script that collects evidence for a session.
@@ -56,7 +57,7 @@ checking: suspend/resume, the Steam overlay, switching to Desktop Mode, low batt
 ```bash
 bash -n scripts/deck/soak.sh
 scripts/deck/fetch.sh soakA && scripts/deck/fetch.sh soakB && scripts/deck/fetch.sh soakC
-grep -cE "gfx_|timeout|GPU reset|device lost" work/runs/soak{A,B}/kernel.log work/runs/soak{A,B}/hookshot_log.txt   # all 0
+grep -cE "gfx_|timeout|GPU reset|device lost" work/runs/soak{A,B}/kernel.log work/runs/soak{A,B}/longshot_log.txt   # all 0
 tail -1 work/runs/soakB/exit_status                                                                                # normal exit at the time limit
 #   memory: last-ten-minutes mean RSS within 3% of first-ten-minutes mean (after the first area is loaded)
 ```
@@ -64,8 +65,7 @@ User confirmation: one hour in Gaming Mode without a crash; suspend and resume r
 This is the M7 exit together with T22c's frame-rate criterion (M7's revised clause: 60 uncapped where held, else
 fps ÷ 60 speed; "held" is T22c's held-60 check, not a p95; `05-roadmap.md`, 2026-11-23). Session A's frame log, if
 taken, is read with the same check and reported, not judged here. File and script names are as T22d leaves them
-(`hookshot_log.txt` becomes `longshot_log.txt` if the rename is taken; `docs/development.md` moves to
-`gpu/vk/switches.def` and `docs/dev/`).
+(T22d took the rename: `longshot_log.txt`; `docs/development.md` is now `gpu/vk/switches.def` and `docs/dev/`).
 
 ## Report
 `docs/plans/reports/M7-stability.md`: the three sessions' results, each failure with cause and fix or

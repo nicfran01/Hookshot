@@ -134,6 +134,12 @@ its size changed; **this section is the reference for later tasks**, not the tab
 | Run | Command | Passed | Failed | Skipped | Wall time |
 |---|---|---|---|---|---|
 | Synced, T22d session 1 | `LONGSHOT_VULKAN_HEADERS=/opt/homebrew/include LONGSHOT_SPIRV_HEADERS=/opt/homebrew/include .venv/bin/python -I -B tests/run_all.py --jobs 4` | 915 | 72 | 23 | 1,324 s |
+| **Synced, final (T22d session 4, 2026-11-26, `7758253f`)** | the same | **925** | **62** | **23** | 1,290 s |
+
+**The final numbers (the reference for later tasks):** 925 passed, 62 failed, 23 skipped, 1,010 checks
+(`work/t22d/suite_session4.log`). The 62 are the plain-Longshot list below, name for name (**verified**: `comm` of the
+unique failing names against session 2's `suite_step4.log` leaves only `test_env_on` and `test_capture_pool_refresh`, which
+pass now). No other failure.
 
 (The header variables were renamed with the rest: `HOOKSHOT_*` became `LONGSHOT_*`. The log is `work/t22d/suite_final.log`.)
 
@@ -168,7 +174,7 @@ its size changed; **this section is the reference for later tasks**, not the tab
   the same command). The ten above are gone: nine pass, `test_pgo_posix` was removed with `host/posix/pgo_posix.c` (Longshot's
   `pgo_rt.c` does it). Of the 64, 62 are the plain-Longshot list above, name for name; `test_env_on` and
   `test_capture_pool_refresh` were new and are fixed (`477ccf6c`, `fac5d680`; each passes alone). The new
-  `tests/test_raiders_occ_held.py` passes. Step 5 (session 4) runs the suite again and writes this section's final numbers.
+  `tests/test_raiders_occ_held.py` passes. Step 5 (session 4) ran the suite again: the final row of the table above.
 - `test_sampler_admission` failed on plain Longshot's run and passed here: a concurrency check, flaky on this Mac
   (**inferred**: it asserts a single create across threads).
 

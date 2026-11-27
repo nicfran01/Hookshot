@@ -13,17 +13,18 @@ Raiders, renames what the user sees, and documents the Gaming Mode launch.
 ## Read first
 - `CLAUDE.md`; `docs/plans/04-steam-deck.md` §5, §6; `docs/plans/03-architecture.md` §1 (naming), §7
 - `scripts/linux/appimage.sh`, `deps.sh`, `check_player_build.sh`; `builder/linux/AppRun`,
-  `hookshot-launch`, `hookshot-folder`, `hookshot_builder.py` (skim), `linux_update.py` (what it contacts),
-  `hookshot-builder.desktop`
-- `.github/workflows/linux-appimage.yml`; `docs/versioning.md`; `docs/linux-update-sysroot.md`
+  `longshot-launch`, `longshot-folder`, `linux_tools.py` (once `hookshot_builder.py` and `linux_update.py`:
+  gone in Longshot), `longshot-builder.desktop`
+- `.forgejo/workflows/build-linux.yml` (once `.github/workflows/linux-appimage.yml`); `docs/dev/reference/releases.md` (once
+  `docs/versioning.md` and `docs/linux-update-sysroot.md`)
 - `nx2/make_game.py` `main` from line 1199: what goes into the game folder
 - Reports: `T20-memory.md`, `T21-shader-caches.md` (launcher rules), `T15-input.md` (gyro plan)
 
 ## Scope
 1. User-visible names from the game config: AppImage file name (`RaidersRecomp-<version>-x86_64.AppImage`),
-   window title, desktop entry, data folder (done in T16), launcher texts. Internal names (`hookshot`,
-   `hookshot_vk.so`, `HOS_`, `RX_`) stay.
-2. `scripts/linux/appimage.sh` builds for the selected game (`HOOKSHOT_GAME=raiders`), carrying `games/`.
+   window title, desktop entry, data folder (done in T16), launcher texts. Internal names (`longshot`,
+   `longshot_vk.so`, `HOS_`, `RX_`) stay.
+2. `scripts/linux/appimage.sh` builds for the selected game (`LONGSHOT_GAME=raiders`), carrying `games/`.
 3. The launcher: no update check against upstream's releases; "prepare shaders when the driver changed"
    (T21's rule); Deck profile applied on first build (`--profile deck`, T20).
 4. CI: an artifact-only workflow run (no release, no publishing).
@@ -45,9 +46,9 @@ Raiders, renames what the user sees, and documents the Gaming Mode launch.
    - Pitfall: tests assert many of these strings (`tests/test_builder_*.py`, `tests/test_linux_update.py`).
      Change by parameterising, and keep Ocarina's outputs byte-identical.
 2. `appimage.sh`: copy `games/` into the AppDir's tools; pass the game id to `make_game.py`; the prebuilt
-   `hookshot_vk.so` is game-neutral (confirm T07 did not make it game-specific at build time).
-3. Launcher (`builder/linux/hookshot-launch`, `hookshot-folder`): set `HOOKSHOT_NO_UPDATE_CHECK=1` and
-   remove the Update entry for non-upstream games; add the driver-change check before start.
+   `longshot_vk.so` is game-neutral (confirm T07 did not make it game-specific at build time).
+3. Launcher (`builder/linux/longshot-launch`, `longshot-folder`): set `HOOKSHOT_NO_UPDATE_CHECK=1` (gone in
+   Longshot) and remove the Update entry for non-upstream games; add the driver-change check before start.
 4. CI: re-enable the `build` job of `linux-appimage.yml` for manual dispatch only (`workflow_dispatch`), with
    the release job still removed; upload the AppImage as a workflow artifact. Editing workflows is a repo
    change the user pushes; do not trigger runs from the session.
@@ -63,16 +64,16 @@ Raiders, renames what the user sees, and documents the Gaming Mode launch.
 6. Gaming Mode: Desktop Mode → Steam → Add a Non-Steam Game → the AppImage → Properties → Launch Options
    `--play /home/deck/Games/raiders`; compatibility: none. Verify from Gaming Mode: starts, controls, saves
    in `~/.local/share/raiders-recomp`, exits cleanly to Steam.
-7. `readme.md` fork section: link to `docs/raiders/deck.md`; keep upstream's credits; add this project's
+7. `README.md` fork section: link to `docs/raiders/deck.md`; keep upstream's credits; add this project's
    credits for anything ported (T14, T18).
 
 ## Acceptance criteria
 ```bash
 .venv/bin/python -I -B tests/run_all.py builder linux appimage make_game
-bash -n scripts/linux/appimage.sh builder/linux/hookshot-launch builder/linux/hookshot-folder
-# in the Deck's container (or CI): HOOKSHOT_GAME=raiders scripts/linux/appimage.sh  -> build-linux/RaidersRecomp-*-x86_64.AppImage
+bash -n scripts/linux/appimage.sh builder/linux/longshot-launch builder/linux/longshot-folder
+# in the Deck's container (or CI): LONGSHOT_GAME=raiders scripts/linux/appimage.sh  -> build-linux/RaidersRecomp-*-x86_64.AppImage
 ssh $DECK_HOST '~/RaidersRecomp-*.AppImage --cli --check --exefs ~/raiders/dump/exefs'      # @@check ok …
-ssh $DECK_HOST 'ls ~/Games/raiders/bin/hookshot ~/Games/raiders/hookshot_env.txt'
+ssh $DECK_HOST 'ls ~/Games/raiders/bin/longshot ~/Games/raiders/longshot_env.txt'
 # the AppImage contains no game data:
 ssh $DECK_HOST 'cd /tmp && ~/RaidersRecomp-*.AppImage --appimage-extract >/dev/null && find squashfs-root -name "*.nso" -o -name "image.bin" -o -name "*.bntx*" -o -name "*.bfsha*" | wc -l'   # 0
 ```

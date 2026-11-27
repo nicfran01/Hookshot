@@ -1,10 +1,16 @@
-# T22d · Upstream sync with Longshot: sessions 1-2 (steps 0-4)   (2026-11-24)
+# T22d · Upstream sync with Longshot: sessions 1, 2 and 4 (steps 0-7)   (2026-11-24, 2026-11-26)
 
 The fork now merges from Longshot, Hookshot's continuation. This report covers the task's **session 1** (steps 0-3: the merge
-committed with Longshot's side in shared files and our lookups, gates and names re-applied) and **session 2** (step 4: our
-Raiders fixes onto the new replay, one commit each; "Step 4" below). Steps 5-7 (the full Mac suite's new baseline, the Deck
-build, the route and picture checks, the user check) are session 4 and are **not done**. The Deck has not built or run the
-synced tree; the changed files were only syntax-checked there.
+committed with Longshot's side in shared files and our lookups, gates and names re-applied), **session 2** (step 4: our
+Raiders fixes onto the new replay, one commit each; "Step 4" below) and **session 4** (steps 5-7: the Mac suite, the Deck
+build, the route, picture, offline and save checks, the open points, the plan text; "Session 4" below). The user check at the
+Deck is the last open line.
+
+**Short answer (session 4).** The synced build builds, boots, plays the T17 route with 0 skipped frames and 0 device lost, keeps
+the picture (gear menu by pixels, `ui3s`'s region check, the HUD and ground by eye), stays offline and leaves the save alone.
+The beach tutorial keeps health at 100/100 on Longshot's occlusion queries. **But it is about a quarter slower on the route:
+41.9-46.3 fps against the pre-sync build's 54.1-57.7 on the same Deck the same day**, and 14 A/B runs did not find why
+("The route is slower", below). T22c starts from that.
 
 Every claim is **verified** (the command, file or log line named) unless it says **inferred** or **unknown**.
 
@@ -317,7 +323,188 @@ pass alone; no second full run).
   `work/sa/gen/a64_suyu.h` is from 2026-11-10, before the merge (`grep -c poll` there: 0). Session 4's relift regenerates it.
   `~/raiders/src` and the Deck's build were not touched. Nothing was linked or run.
 
-## Acceptance (as far as sessions 1-2 reach)
+## Session 4: steps 5-7 (2026-11-26)
+
+Runs on the Deck (`deck@steamdeck.local`, SteamOS 3.9.5, kernel 7.2.7-valve2, RADV Mesa 26.2.0-devel) from the build of
+`7758253f` (step 4's tip; the only later code change is `8f10dc08`, `scripts/deck/setup.sh`). Every run: `scripts/deck/run.sh`
+through `work/t22d/deckrun.sh` (the real `save.dat`'s md5 before and after, then `fetch.sh`), headless unless it says
+`--window`, from a fresh copy of a seed save (`--user-from`). Runs, logs and helper scripts stay in `work/runs/` and
+`work/t22d/` (game output: never committed).
+
+### Step 5: the Mac suite and the Deck build
+
+- **The Mac suite** (`LONGSHOT_*_HEADERS=/opt/homebrew/include .venv/bin/python -I -B tests/run_all.py --jobs 4`):
+  **925 passed, 62 failed, 23 skipped in 1,290 s** (`work/t22d/suite_session4.log`). The 62 are session 1's plain-Longshot
+  list, name for name (`comm` against session 2's log leaves `test_env_on` and `test_capture_pool_refresh`, both passing now).
+  Written into `mac-test-baseline.md`'s synced section.
+- **`scripts/deck/setup.sh`: not run, not needed.** Every part `deps.sh` makes is at the version the Deck's `~/raiders/deps`
+  marks (LLVM 23.1.5, FFmpeg 9.0.2 with dav1d 1.5.4, SDL 2.32.10, the headers `v1.4.345`/`vulkan-sdk-1.4.341.0`/`v3.3.0`,
+  appimagetool 1.9.1, runtime 20251108); `requirements.txt` and `nx2/prompt_requirements.txt` changed in comments only, and the
+  Deck's Python has every pin (`pip list`). `deps.sh` now builds the toolchain parts only with `tools` and drops Tk; neither
+  matters to `scripts/deck/build.sh`, which uses no sysroot (`LONGSHOT_SYSROOT` unset: the container is Ubuntu 22.04 itself).
+  All 41 packages of Longshot's "System packages" step are in the `raiders-build` container (`dpkg -s` each), libstdc++ 13
+  among them (**verified**).
+- **`setup.sh` was broken by the merge** and is fixed (`8f10dc08`): its `--inside` step read the package list from
+  `.github/workflows/linux-appimage.yml`, which the merge removed. It now reads the same step from Longshot's
+  `.forgejo/workflows/build-linux.yml` (the same awk: 34 lines, `bash -n` clean; `test_deck_scripts` passes). Running it would
+  add the toolchain PPA's key to the container; the user runs it when a part changes.
+- **The build**, the acceptance's command (`scripts/deck/build.sh A64_HOT_FUNCS=… A64_HOT_CHUNK=1 RX_PGO=…/raiders_pieces.prof`):
+  exit 0, **2,093 s** (lift and the rest 3 min 11 s, compile 1,891 s, 0 failed), `longshot` 566 MB, `longshot_vk.so` 17 MB.
+  `object keys: … hot flags 006be0dfa5, lifted code fed89a3b2b (84 files)` (`~/raiders/work/build.log`). No profile warning
+  in the log; the renderer's flags have `-Wno-everything`, so a stale profile would not say so (**unknown** how much of
+  `raiders_pieces.prof`, trained on the pre-sync lift, still applies).
+- **A new Ocarina-only input to the lift** (not gated): Longshot gives register locals (`nx2/guest_locals.py`) only to the
+  functions `nx2/ran_funcs.txt` names, 77,725 entries of *Ocarina's* play. The lift logged `locals: 243732 functions no play
+  session ran kept in the context`: Raiders' functions get locals only where their address happens to be in Ocarina's list
+  (13,572 of 257,304). A function left out is lifted as before the sync (the module's docstring), so this costs Raiders the
+  speed-up, not correctness (**inferred**). Not changed here: a Raiders list (Longshot's `scripts/coverage/cover.py` on our
+  play), or `A64_LOCAL_FUNCS=all` with its compile time, is a T22c lead and a relift.
+
+### Step 6: the route (`sync-base1`-`3`, T22c's new baseline)
+
+T22c's route command (its acceptance) with the synced log name, and its held-60 check's lines (`work/t22d/held60.sh`, the
+task's awk lines unchanged). Measured from 90 s.
+
+| Run | Slowest 10 s window | Slowest time-log window (20th on) | Frames | Mean fps | p50 | p95 | p99 | > 16.7 ms | > 33.4 ms | ub a frame | Skips / lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `sync-base1` | 393 (39.3 fps) at 100 s | 0.759 | 11,460 | 46.3 | 21.15 | 27.55 | 29.80 | 79.0% | 0.60% | 1,130 (middle) | 0 / 0 |
+| `sync-base2` | 397 (39.7 fps) at 190 s | 0.660 | 10,392 | 41.9 | 21.94 | 30.22 | 31.73 | 99.8% | 0.63% | 2,204 (high) | 0 / 0 |
+| `sync-base3` | 398 (39.8 fps) at 90 s | 0.697 | 10,477 | 42.2 | 23.00 | 29.42 | 31.07 | 99.8% | 0.42% | 2,223 (high) | 0 / 0 |
+| `pre-recheck` (the pre-sync `hookshot`, same day) | 550 (55.0 fps) at 90 s | 0.925 | 14,240 | 57.7 | 17.03 | 19.75 | 22.07 | 64.7% | 0.37% | 876 (low) | 0 / 0 |
+
+- The held-60 check fails in each synced run (590 frames, 0.98, p99 < 25 ms), as it did on the pre-sync build (T22c's
+  `c60-base1`-`3`: 513-550 frames, 0.848-0.859); it is reported, not judged here. Save md5 `6030255b…` before and after each.
+- **The route is slower.** Pre-sync on the same route: `c60-base1`-`3` 54.1-54.4 fps at 1,276-1,359 ub (2026-11-23); T22's
+  runs at the high level with 4 capture helpers, 54.7-56.8 fps at 2,099-2,181 ub; and `pre-recheck` today, 57.7 fps at 876 ub
+  (the pre-sync binary `~/raiders/work/sa/build/hookshot`, run from a scratch copy of `run.sh`, `HOOKSHOT_NO_UPDATE_CHECK=1`,
+  `--net-check`: 0 failures). So the Deck has not changed, and at matched levels the synced build is 8-14 fps (15-25%)
+  slower (**verified**, the runs above).
+- **What it looks like:** the game's threads are idle more, not busier. `HOS_THREAD_TIMES` in play: Presentation Thread
+  42-47% of a core (pre-sync 82-86%), `sead::MainThread` 23-27% (38-41%), the game's workers likewise lower. The GPU is busy
+  8.7-8.9 ms of a ~24 ms frame (`RX_VK_PASS_TIMING=1`), and the replay waits 3.3-3.8 ms a frame on GPU timelines. Present
+  intervals split in two (about half at 15.5-17.8 ms and half at 22-30 ms, against pre-sync's cluster at 15.5-22). Long
+  virtual-core waits (≥ 50 ms, loading threads) are new: 20-32 a run against 0.
+- **What it is not** (one 200 s run each on the route, at the high level, 2,188-2,223 ub; the defaults' run is 41.1 fps):
+
+  | Run | Switch | Mean fps | p95 |
+  |---|---|---|---|
+  | `diag-timing` | (defaults; `RX_VK_PASS_TIMING=1 RX_VK_OCC_LOG=1`) | 41.1 | 30.43 |
+  | `diag-occfixed` | `RX_VK_OCC_REAL=0` (our held occlusion counts off) | 41.2 | 30.73 |
+  | `diag-ubsnapoff` | `RX_VK_UB_SNAPSHOT=0` (T17a's snapshot default off) | 40.9 | 30.88 |
+  | `diag-nopace` | `HOS_NO_PACING=1` | 42.7 | 29.66 |
+  | `diag-vsyncyield` | `HOS_VSYNC_YIELD=1` (the old vsync ticker) | 41.1 | 30.55 |
+  | `diag-noreserve` | `HOS_RESERVE_CORE=0` (Longshot keeps CPUs 6-7 from the game: `reserved core mask (fallback): 0xc0`, new) | 41.7 | 29.89 |
+  | `diag-novcores` | `HOS_VCORES=0` | 43.0 | 29.65 |
+  | `diag-sleepyield` | `HOS_SHORT_SLEEP_TIMER=0` | 41.1 | 30.70 |
+  | `diag-osyield` | `HOS_OS_YIELD=1` | 42.5 | 29.91 |
+
+  Also not: cold caches (the synced build's caches are in `sa/build/cache/` and warm from the second run: `555 program keys
+  kept`, 0 programs translated, 101 ms of pipelines), the switches not reaching the game (`vk: switches set (10): …
+  RX_VK_CAPTURE_THREADS=4 …`; the policy line's "capture helpers 2" is the policy's default, `vk_memory.cpp` reads the switch),
+  and our late-readback gate (the pre-sync code had no late readbacks at all).
+- **Cause: unknown.** Left to T22c (its step 2's profile, `HOS_PROFILE` and `scripts/perf.py threads`, on this build), with
+  these leads: Longshot's lifted code (locals on Ocarina's list; `-DA64_POLLING -DA64_WRITE_TRACK -DA64_MARK_BITMAP` on the
+  code objects), its virtual-core and wait changes taken together, and a PGO profile trained on the pre-sync lift.
+
+### Step 6: `RX_VK_GPU_CLOCK` (two interleaved pairs, the route command)
+
+| Run | `RX_VK_GPU_CLOCK` | Slowest window | Time log | Mean fps | p95 | p99 | > 33.4 ms | ub |
+|---|---|---|---|---|---|---|---|---|
+| `clk-off1` | 0 | 358 | 0.612 | 37.3 | 33.36 | 35.05 | 4.81% | 2,223 |
+| `clk-on1` | peak (the default) | 388 | 0.646 | 40.7 | 30.78 | 32.50 | 0.59% | 2,197 |
+| `clk-off2` | 0 | 365 | 0.609 | 37.9 | 34.02 | 35.95 | 7.24% | 2,196 |
+| `clk-on2` | peak | 418 | 0.692 | 43.8 | 29.25 | 30.78 | 0.37% | 2,222 |
+
+All four at the high level, 0 skips, 0 device lost. Peak is 3.4-5.9 fps faster in both pairs and far fewer frames go over
+33.4 ms: **Longshot's default is kept for Raiders** (nothing written to `games/raiders/deck_env.txt`). The log line:
+`vk: GPU clock: amdgpu's peak power state held while the game runs (… the power level auto -> profile_peak)`. That the
+synced build gains from the GPU's clock while its GPU is busy a third of the frame says the frame waits on GPU results in
+series with the CPU (**inferred**), part of the slowdown above.
+
+### Step 6: the picture
+
+- **`ui3s`** (T17c's route and check, windowed 1280x720, `RX_VK_FRAMELOG`): `stopped at the time limit`, 0 skips, 0 device
+  lost, 13,360 frames logged, 0 missing. `scripts/raiders_framelog.py work/runs/ui3s/framelog --regions 60`: 10,702 eligible
+  triplets; HUD bottom left 68 (6.4 per 1,000), counter 29 (2.7), bottom centre 60 (5.6), middle 48 (4.5); world 1-2 27.4,
+  3-8 7.9, 9-35 1.2, 36-144 0.2 per 1,000. **T17c's UI criterion holds** (6.4 ≤ 2 × 5.6). `ui3-pre` for comparison: 5.1, 2.4,
+  8.1, 6.3; world 36.1, 7.7, 2.4, 0.0.
+- **Three 36+ block events** (darker, 40-44 blocks, at 118.9, 178.9 and 250.8 s; `ui3-pre` had none). Each is the camera
+  inside a rock face for one frame between a frame against the wall and one pulled back out to the player
+  (`work/t22d/ui3s_events/grid.png`): a camera move, not a flash of the picture. None is at the water warning or the wipe
+  (T17c's criterion). Why the camera meets that wall now and not in `ui3-pre`: the input script is in wall time and the synced
+  game runs at 0.66-0.76 of it, so the route goes elsewhere (**inferred**).
+- **The gear menu against `gear-pre`** (the same command, `gear-post`, `--net-check`): the menu is open from present 4,200 in
+  both. Each `gear-post` shot against its nearest `gear-pre` shot: mean difference **0.36-0.57** (0-255), 0.35-0.71% of pixels
+  off by more than 32, brightness 98.7-98.8 against 98.7-98.8. `gear-pre`'s own consecutive menu shots differ by 2.30-3.45 (the
+  character's idle motion). **The gear menu matches** (`work/t22d/gearcmp.py`).
+- **The ground, HUD and brightness** (T17a, T17b): `ui3s`'s shots against `ui3-pre`'s at four places on the route
+  (`work/t22d/ui3_compare.png`), by eye: the same world, ground, ink, shadows, HUD and brightness, the game's low-health border
+  in the water in both.
+
+### Step 6: offline and saves
+
+- `gear-post --net-check`: `# net-check: 24 samples every 5 s, 0 failures` (no non-loopback socket). `tests/test_no_network.py`
+  passes in the suite. Every synced run logs `crash window: off for this game (offline: no report leaves the PC)`.
+- The real save `~/.local/share/raiders-recomp/save/5a3c9e1f0b7d24680000000000000001/save.dat`: md5
+  `6030255b7a97b10397ffb41148fad20c` before and after **every** run of this session so far (`work/t22d/saves.txt`, 22 runs).
+
+### Session 2's open points
+
+- **T13's occlusion counts on Longshot's queries: closed.** `occ-beach` (480 s, a fresh copy of the tutorial save
+  `t13s3_save_prologue`, A every 2 s from 20 to 300 s, `HOS_NO_MOVIES=1 RX_VK_OCC_LOG=1`) reaches the beach tutorial's reticle
+  step ("line up the reticle") at about present 7,680 and stays there to present 21,120. Health **100/100** at presents 8,520,
+  14,400 and 21,120 (`work/t22d/beach_health.png`), the normal stance; pre-T13 it fell to 61/100 by present 7,080. The log:
+  `5175 reports written (2918 of them 0, 56.4%), 0 left visible …; written 1.0 recordings after the report; 3 waiting`.
+  Collecting at each recording's start is soon enough for the ColPaint wait.
+- **The region numbers on Longshot's GPU-write guard: closed** (T17a's storage half and the snapshot): `ui3s` above.
+- **`RX_PGO=gen`'s profile: closed.** `scripts/deck/build.sh --no-sync A64_HOT_FUNCS=… A64_HOT_CHUNK=1 RX_PGO=gen`: exit 0, 475 s
+  (compile 279 s: the hot pieces only; hot flags `8f2fbb3642`), the counter sections in the binary (`nm`: 5 symbols). The
+  training run `pgo-gen` (200 s on the route, `HOS_PGO=/home/deck/raiders/work/t22d_pgo/pieces.profraw`, `.dump` touched at
+  170 s): `run.sh` put `HOS_PGO` in the environment (`env: HOS_ENV_FILE: HOS_PGO left out (set in the environment, which goes
+  first)`), Longshot's `pgo_rt.c` wrote 4,184,640 bytes, and `llvm-profdata merge` then `show` (LLVM 23,
+  `~/raiders/deps/emsdk/upstream/bin`) read it: 3,502 functions, 489,937 blocks. T22's `pgo_posix.c` is not needed. Not done:
+  a new `raiders_pieces.prof` from it (T22c, with the lift it trains on). The normal build was then rebuilt with the acceptance
+  command for the user check: exit 0, 197 s, hot flags `006be0dfa5` again (the profile-use objects from the cache, "compiled in 1s"), `longshot` 566 MB, no counter symbols (`nm`).
+  - The build also says `58 lifted chunks without -O1's module passes (LONGSHOT_LIGHT_PASSES, functions under 1024 KB)`: a
+    Longshot compile-time trade, and one more lead for the slowdown above.
+- **Saves on Longshot's save mount:** the game now mounts `save-work/` and commits to `save/` (both under the `--user` folder;
+  the log prints the path with `\`, as the pre-sync build did). `occ-beach`'s copy was committed as the 4,907 B beach save,
+  T16's size at that point (**verified**, the run's `user/save/…/save.dat`).
+- **Longshot's frame-rate cap row on Raiders** (`HOS_FPS_MAX`, which goes over the row for a run; the gear menu held open,
+  `HOS_RAIDERS_TIME_LOG=1`):
+  - `cap120`: `vi: frame rate cap 120: pacing, the game's limiter and its time step follow it`; the game stays at 58.9-59.4 fps
+    and 0.982-0.991 of wall time. Raiders' own wait holds it to 60, so the row past 60 does nothing here; harmless.
+  - `cap30`: 29.9-30.1 fps at **0.498-0.502 of wall time**: Raiders steps a fixed 1/60 s a frame (T22b), so the row's 30 FPS
+    plays the game at half speed. The row's help says 30 "always uses real-time game speed"; that is Ocarina's
+    `realtime_step`, which returns at once for Raiders (no `hos_gfx_module`). Hiding the row or its 30 for Raiders
+    (`row_shown`, as the transition-autosave row) is a candidate for T22c or T24; `HOS_FPS_CAP` (T22b) is unaffected.
+
+### The user check
+
+USER_PENDING
+
+### Step 7: the plan text
+
+- `CLAUDE.md`: done in session 1 (the `longshot` remote and the merge command, `longshot_log.txt`/`longshot_env.txt`,
+  `switches.def` as the switch table's source, `CLAUDE.md` over upstream's agent files). Unchanged here.
+- `docs/plans/reports/upstream-sync.md`: its T22d line (2026-11-24, `8aa5ab87`, the 40 conflicted files) was written in
+  session 1; unchanged.
+- The pending tasks, names only:
+
+  | File | Edit |
+  |---|---|
+  | `T22c-raiders-sixty-fps.md` | "Read first": the tools are `scripts/perf.py` (`threads`, `renderer`, `stacks`, `hotlist`), `scripts/flash.py` and `scripts/raiders_framelog.py` (was `scripts/dev.py`); step 2: `scripts/perf.py threads` / `renderer` for `crit.py` / `vkprof.py`; acceptance: `hookshot_log.txt` → `longshot_log.txt` (4 lines), `scripts/framelog.py` → `scripts/raiders_framelog.py` |
+  | `T23-stability-soak.md` | "Read first": `gpu/vk/switches.def` and `docs/dev/reference/switches.md` (was `docs/development.md` "The GPU"); `git show 72ada26f:docs/swapchain-recovery.md` (Longshot removed it in `068fb8eb`); `docs/user/common-issues.md` (was `readme.md` "If something goes wrong"); acceptance `hookshot_log.txt` → `longshot_log.txt`; the closing note says the rename was taken |
+  | `T24-packaging.md` | `longshot-launch`, `longshot-folder`, `longshot-builder.desktop`, `linux_tools.py`; `.forgejo/workflows/build-linux.yml` (was `.github/workflows/linux-appimage.yml`); `docs/dev/reference/releases.md` (was `docs/versioning.md`, `docs/linux-update-sysroot.md`); `longshot`, `longshot_vk.so`, `LONGSHOT_GAME`, `longshot_env.txt`, `README.md` |
+  | `T25-upstream-prs.md` | nothing: it already names Longshot |
+
+- **For the planning session (more than a name):** T24's builder files are gone in Longshot (`hookshot_builder.py`,
+  `linux_update.py`: the Linux builder is `builder/linux/linux_tools.py` and the launchers), `HOOKSHOT_NO_UPDATE_CHECK` no
+  longer exists (no update check), CI is Forgejo and CircleCI with no `.github/workflows` (T24 step 4), and its line numbers
+  in `nx2/make_game.py` (`main` from 1199, `:1305`) moved (`main` is at 3181). T22c: the slowdown above changes its
+  starting point. T23: `RX_VK_HANG_DUMP`'s "Windows-only" is to re-check on Longshot.
+
+## Acceptance
 
 | Command | Output | Result |
 |---|---|---|
@@ -329,8 +516,17 @@ pass alone; no second full run).
 | `git grep -nE 'hookshot\|HOOKSHOT' -- host gpu nx2 scripts tests games CLAUDE.md \| wc -l` | `81`; after step 4 `80` | **Met**: each hit explained under "The rename" (80 upstream lines; ours, `ub_index.h`'s header, is `(raiders)` since `afac2e9c`) |
 | `git ls-files \| grep -Ec '^(work\|refs\|\.venv)/'` | `0` | **Met** |
 | `tests/test_no_network.py` | `Ran 6 tests ... OK` | **Met** (the Mac side of "offline"; the run without a non-loopback socket on the synced build is step 6) |
-| `scripts/deck/build.sh A64_HOT_FUNCS=... A64_HOT_CHUNK=1 RX_PGO=...` | not run | **Not reached**: step 5 (session 4), after step 4's ports. The synced tree has not been sent to the Deck |
-| `sync-base1`-`3`, `ui3s`, the gear menu against `gear-pre`, `RX_VK_GPU_CLOCK` A/B, saves, the user check | not run | **Not reached**: step 6 (session 4) |
+| The same, session 4 (`work/t22d/suite_session4.log`) | `925 passed, 62 failed, 23 skipped in 1290 s` | **Met**: the 62 are the plain-Longshot list, name for name; no other failure (`mac-test-baseline.md`, the final row) |
+| The four `git` lines above, again at session 4's tip | `sync ok`, `history ok`, `51`, `80`, `0` | **Met** (unchanged since step 4) |
+| `scripts/deck/build.sh A64_HOT_FUNCS=/home/deck/raiders/work/hot_funcs.txt A64_HOT_CHUNK=1 RX_PGO=/home/deck/raiders/work/raiders_pieces.prof` | exit 0, `build (lift): 2093 s`, `compiled in 1891s, 0 failed` | **Met** (a full relift; `setup.sh` not needed) |
+| `sync-base1`-`3`: T22c's route command and its held-60 check lines | slowest windows 393/397/398 frames, time log 0.759/0.660/0.697, p99 29.80/31.73/31.07 ms; 46.3/41.9/42.2 fps; 1,130/2,204/2,223 ub | **Recorded** (T22c's new baseline; not a pass or fail here). 0 skipped frames, 0 device lost in each: **met**. **Slower than pre-sync by 15-25%, cause unknown** ("The route is slower") |
+| `ui3s`: T17c's route and region check (`scripts/raiders_framelog.py`) | HUD bottom left 6.4 per 1,000, the higher control region 5.6; three 36+ block events, camera moves into a rock face | **Met**: 6.4 ≤ 11.2; no 36+ event at the water warning or the wipe |
+| The gear menu against `gear-pre` (pixels) | nearest-shot mean difference 0.36-0.57, against the menu's own 2.30-3.45 | **Met** |
+| The ground after the gear menu, the HUD and brightness (T17a, T17b) | `ui3s` against `ui3-pre` by eye | **Met** |
+| `RX_VK_GPU_CLOCK`, two interleaved pairs | peak 40.7 / 43.8 fps, off 37.3 / 37.9 | **Met**: Longshot's default kept for Raiders |
+| Offline: `--net-check` | `# net-check: 24 samples every 5 s, 0 failures` (`gear-post`) | **Met** |
+| Saves: the real `save.dat` md5 before and after every run | `6030255b7a97b10397ffb41148fad20c` throughout (22 runs, and `pgo-gen`) | **Met** |
+| The user check (the hub, a level, sound, a `Gadget_*` movie, save and continue) | USER_ROW | USER_RESULT |
 | `scripts/raiders_framelog.py work/runs/ui3-pre/framelog --regions 60` against the old script | `diff`: same | **Met** (T17c's check gives the same numbers on step 1's framelog) |
 | `scripts/check_third_party.py` | `third_party: 17 parts as their notes say` | **Met** |
 
@@ -345,8 +541,13 @@ pass alone; no second full run).
   packages). `liba64emit` was built before the merge, and Longshot changed `third_party/a64-kit`. Checks that build or load
   it may fail for that reason alone (listed in `mac-test-baseline.md` if so).
 - **Session scope:** session 1 stopped after step 3 and session 2 after step 4, as the task's "Sessions and stop rule" plans
-  (session 3 was not needed for step 4). The Deck acceptance lines (build, `sync-base1`-`3`, `ui3s`, the user check) are not
-  run.
+  (session 3 was not needed for step 4). Session 4 did steps 5-7.
+- **Session 4: diagnosis runs beyond step 6's list.** Fourteen A/B runs on the route (`diag-*`, `pre-recheck`) to look for the
+  slowdown's cause, and `pre-recheck` ran the pre-sync binary from a scratch copy of `run.sh` (`work/t22d/run_pre.sh`), with
+  its update check off and `--net-check` (0 failures). No cause was found; nothing was changed for it (T22c's scope).
+- **Session 4: `scripts/deck/setup.sh` fixed** (`8f10dc08`), a file the merge broke that the task's "Files to touch" names
+  (`scripts/deck/*`). It was not run.
+- **Session 4: an Ocarina-only input left ungated:** `nx2/ran_funcs.txt` (register locals), with the reason under step 5.
 - **Session 2: the checklist had one wrong row.** T14 was listed "open" in `vk_draw.cpp`; T14 was skipped with no code.
 - **Session 2: one Ocarina gate outside step 3.** Longshot's core-cache alias in `AllocateTlsSlot` (`0x84e9f7ac`) was not in
   step 2's list; it is gated in T19's port (`97f11a33`).
