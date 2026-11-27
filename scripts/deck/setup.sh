@@ -19,7 +19,8 @@ if [ "${1:-}" = --inside ]; then
     # ---- inside the container: $HOME is the Deck's, so ~/raiders is the same folder ----
     ROOT=$(cd "$(dirname "$0")/../.." && pwd)        # (= $DECK_ROOT/src)
     R=$(dirname "$ROOT")
-    flow=$ROOT/.github/workflows/linux-appimage.yml
+    # (T22d: Longshot has no .github/workflows; its Linux build job is the Forgejo one)
+    flow=$ROOT/.forgejo/workflows/build-linux.yml
     # (upstream's "System packages" step, read from the workflow as tests/test_appimage_package_retry.py reads it,
     # so the container follows upstream's list without a copy of it here)
     pkgs=$(awk '
