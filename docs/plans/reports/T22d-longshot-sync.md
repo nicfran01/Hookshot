@@ -1,16 +1,17 @@
-# T22d · Upstream sync with Longshot: sessions 1, 2 and 4 (steps 0-7)   (2026-11-24, 2026-11-26)
+# T22d · Upstream sync with Longshot: sessions 1, 2 and 4 (steps 0-7)   (2026-11-24, 2026-11-26/27)
 
 The fork now merges from Longshot, Hookshot's continuation. This report covers the task's **session 1** (steps 0-3: the merge
 committed with Longshot's side in shared files and our lookups, gates and names re-applied), **session 2** (step 4: our
 Raiders fixes onto the new replay, one commit each; "Step 4" below) and **session 4** (steps 5-7: the Mac suite, the Deck
-build, the route, picture, offline and save checks, the open points, the plan text; "Session 4" below). The user check at the
-Deck is the last open line.
+build, the route, picture, offline and save checks, the open points, the plan text, the user check; "Session 4" below).
 
 **Short answer (session 4).** The synced build builds, boots, plays the T17 route with 0 skipped frames and 0 device lost, keeps
 the picture (gear menu by pixels, `ui3s`'s region check, the HUD and ground by eye), stays offline and leaves the save alone.
-The beach tutorial keeps health at 100/100 on Longshot's occlusion queries. **But it is about a quarter slower on the route:
-41.9-46.3 fps against the pre-sync build's 54.1-57.7 on the same Deck the same day**, and 14 A/B runs did not find why
-("The route is slower", below). T22c starts from that.
+The beach tutorial keeps health at 100/100 on Longshot's occlusion queries. The user's check passed: the hub and a level look
+as before, sound in step, a `Gadget_*` movie, save and continue. **But it is 15-25% slower on the route: 41.9-46.3 fps against
+the pre-sync build's 54.1-57.7** (57.7 from the pre-sync binary on the same Deck the same day), noticeable in play, and the
+extra cost grows with the draws a frame (about 3 ms at 1,000). 14 A/B runs did not find why ("The route is slower", below).
+T22c starts from that.
 
 Every claim is **verified** (the command, file or log line named) unless it says **inferred** or **unknown**.
 
@@ -481,7 +482,25 @@ series with the CPU (**inferred**), part of the slowdown above.
 
 ### The user check
 
-USER_PENDING
+The user, at the Deck in Gaming Mode on 2026-11-27, through the Raiders shortcut (`scripts/deck/steam_launch.sh`, windowed with
+sound, on the synced standalone build):
+
+- `t22d-user1 --user-from /home/deck/raiders/work/t17_user_seed`: **the hub and a level look as before, better if anything ("no
+  visual artifacts"); sound is good; a `Gadget_*` movie played.** Saved, quit from Steam. The run's save: 5,964 B, md5
+  `0b86a2c7…` (the seed's was `d9dfb4bb…`).
+- `t22d-user2 --user-from /home/deck/raiders/work/runs/t22d-user1/user`: **the save carried over** (Continue resumed where the
+  first launch saved); the rest as in the first. Saved again (5,737 B), quit from Steam.
+- **The slowdown is noticeable in play**, and the user tied it to what is on screen: more objects, lower fps; facing the ocean,
+  higher. The first launch's log agrees (per 120-present window, **verified**): 57.8 fps at 400-799 draws a frame, 49.6 at
+  800-1,199, 43.5 at 1,200-1,599; the pre-sync build in `pre-recheck` ran 56.6 fps at 800-1,199 draws, `sync-base1` 46.5.
+  So the extra cost grows with the draws: about 3 ms a frame at 1,000 draws (**inferred** from the two builds' fps at that
+  count), a per-draw cost in the replay or the game's own drawing code. That is T22c's first lead.
+- Both logs: 0 skipped frames, 0 device lost; four movies on the VP9 decoder (`a movie of 46 pictures …; 2 skipped to keep up
+  with its sound`, and 64, 7, 92 pictures with 4, 0, 0 skipped); `audio: output on the default device …, stereo`, no underrun
+  lines. The real `save.dat` after both: `6030255b…`, unchanged.
+- Seen in passing, not new: windowed and Gaming Mode runs log Ocarina's `boot: widescreen: picture 2304x1440, scene 1728x1080`
+  for the Deck's 16:10 screen; the pre-sync build logged the same in `ui3-pre`, the headless route runs do not, and the user
+  saw the picture right.
 
 ### Step 7: the plan text
 
@@ -525,8 +544,8 @@ USER_PENDING
 | The ground after the gear menu, the HUD and brightness (T17a, T17b) | `ui3s` against `ui3-pre` by eye | **Met** |
 | `RX_VK_GPU_CLOCK`, two interleaved pairs | peak 40.7 / 43.8 fps, off 37.3 / 37.9 | **Met**: Longshot's default kept for Raiders |
 | Offline: `--net-check` | `# net-check: 24 samples every 5 s, 0 failures` (`gear-post`) | **Met** |
-| Saves: the real `save.dat` md5 before and after every run | `6030255b7a97b10397ffb41148fad20c` throughout (22 runs, and `pgo-gen`) | **Met** |
-| The user check (the hub, a level, sound, a `Gadget_*` movie, save and continue) | USER_ROW | USER_RESULT |
+| Saves: the real `save.dat` md5 before and after every run | `6030255b7a97b10397ffb41148fad20c` throughout (22 runs, `pgo-gen`, and after the user check) | **Met** |
+| The user check (the hub, a level, sound, a `Gadget_*` movie, save and continue) | hub and level as before, sound in step, a `Gadget_*` movie, the save carried over to the second launch; the slowdown noticeable where many objects are drawn | **Met** (the user, 2026-11-27); the slowdown recorded for T22c |
 | `scripts/raiders_framelog.py work/runs/ui3-pre/framelog --regions 60` against the old script | `diff`: same | **Met** (T17c's check gives the same numbers on step 1's framelog) |
 | `scripts/check_third_party.py` | `third_party: 17 parts as their notes say` | **Met** |
 
