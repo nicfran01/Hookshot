@@ -259,8 +259,8 @@ them:
 
 - **The command:** `LONGSHOT_VULKAN_HEADERS=/opt/homebrew/include LONGSHOT_SPIRV_HEADERS=/opt/homebrew/include
   .venv/bin/python -I -B tests/run_all.py --jobs 4`.
-- **The result:** `1642 passed, 171 failed, 44 skipped in 2042 s` (`work/t22c/s2/suite.log`). **Not comparable with the
-  baseline, and not a pass:** the working tree had 2,756 untracked copies of tracked files, which the suite ran and read.
+- **The first run:** `1642 passed, 171 failed, 44 skipped in 2042 s` (`work/t22c/s2/suite.log`). **Not comparable with
+  the baseline:** the working tree had 2,756 untracked copies of tracked files, which the suite ran and read.
   - **The copies** are named `<name> 2.<ext>` and `<name> 3.<ext>`, 1,028 of them under `tests/`. They are byte-identical
     to the tracked files (a full content comparison, **verified**) and all dated 21:48:48.
   - **Their likely cause** (**inferred**): this session's `git checkout` of the branch's old tip (`72ada26f`, before the
@@ -273,7 +273,11 @@ them:
     - `test_hos_ab`: `host/oot_barrier 2.c`, `3.c`;
     - `test_builtin_spv`: `vk_builtin_spv 2.cpp`;
     - `test_check_third_party`: the copies under `third_party/` change the tree hashes.
-  - **Next:** the suite is to be run again once the copies are removed (the user's decision).
+- **The copies removed** (the user's choice, 2026-11-27). Each untracked `<name> 2|3.<ext>` file was compared again with
+  its tracked original and deleted only when identical: 2,756 removed, 0 kept. `git status` is clean.
+- **The suite again** (`work/t22c/s2/suite2.log`): **`925 passed, 62 failed, 23 skipped in 1374 s`**. The 62 failures and
+  timeouts are, name for name, T22d's session-4 list (`comm` against `work/t22d/suite_session4.log`'s FAIL and TIMEOUT
+  lines: none new, none gone). **Met** (**verified**).
 - **A lesson for the next session:** move a task branch to `main` with `git branch -f <branch> main` before checking it
   out, never by checking out an old tip in this folder.
 
