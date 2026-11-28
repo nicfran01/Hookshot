@@ -3811,6 +3811,11 @@ bool readback_late_wanted(uint64_t size, bool newest) {
         if ((!e || !*e) && vk_game_oot.load(std::memory_order_relaxed)) {   // (unset: the culling camera block on every PC, and on a handheld the newest submission's too)
             r.sizes = readback_late::default_sizes();   // ((raiders) both rules rest on how Ocarina reads its results: another
             r.newest = dev.policy.readback_late_newest;   // game waits for every read unless RX_VK_READBACK_LATE says) (device_policy.h)
+        } else if (!e || !*e) {
+            // ((raiders) the fork's other game, Raiders: its two 0x3980-byte ranges read late too (T22c session 3: on the Steam
+            // Deck's route 41.0-41.6 -> 45.0-45.2 fps in interleaved pairs at the same ub level, the gear menu the same by
+            // pixels, the beach tutorial's health held). Not `newest`: it gained nothing there (session 2, c60-dx-late)
+            r.sizes = readback_late::default_sizes();
         }
         if (r.any())
             logf("vk: readbacks read without their wait: %s%s (newest %d, %d sizes)", e && *e ? "RX_VK_READBACK_LATE=" : "",

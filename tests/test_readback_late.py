@@ -5,7 +5,7 @@ Unset: default_sizes(), the culling camera block's 0x3980 bytes, read without it
 =0 (or words that are no rule): no rule, every readback waits. `newest` names the ranges whose writer is the newest
 submission handed out, a hex size the ranges of exactly that many bytes; either rule is enough. The rules as vk_replay.cpp's
 readback_late_wanted reads the switch are run from its source, in a process each (unset, =0, =newest, =c0), on a handheld
-and on any other PC. The by-range
+and on any other PC, and for Raiders ((raiders) unset: the 0x3980-byte ranges alone, on a handheld too). The by-range
 log that finds such ranges has a switch of its own, RX_VK_LOG_READBACK_RANGES, so nothing is noted or logged without it.
 The wait itself, with and without a rule, is run in tests/test_readback_part.py.
 
@@ -89,10 +89,12 @@ WANTED_CASES = [
     ("newest", 0, "3980", 0, 0), ("newest", 0, "40", 1, 1),
     ("c0", 0, "c0", 0, 1), ("c0", 0, "3980", 1, 0), ("c0", 1, "40", 1, 0),   # (a rule set: no default added on a handheld)
 ]
-# ((raiders) another game: no default, on a handheld either; a rule set still works. (RX_VK_READBACK_LATE, a handheld, the size,
-# newest, read late), each run with TEST_OTHER_GAME)
-OTHER_GAME_CASES = [(None, 0, "3980", 0, 0), (None, 1, "3980", 1, 0), (None, 1, "40", 1, 0), ("", 1, "8b040", 1, 0),
-                    ("newest", 1, "40", 1, 1), ("3980", 0, "3980", 0, 1)]
+# ((raiders) another game, Raiders: unset, the 0x3980-byte ranges alone (T22c session 3), on a handheld too, not the newest
+# submission's; =0 none; a rule set still works. (RX_VK_READBACK_LATE, a handheld, the size, newest, read late), each run with
+# TEST_OTHER_GAME)
+OTHER_GAME_CASES = [(None, 0, "3980", 0, 1), (None, 1, "3980", 1, 1), (None, 1, "40", 1, 0), ("", 1, "8b040", 1, 0),
+                    (None, 0, "3981", 0, 0), ("", 0, "3980", 1, 1), ("0", 0, "3980", 0, 0), ("0", 1, "3980", 1, 0),
+                    ("newest", 1, "40", 1, 1), ("newest", 0, "3980", 0, 0), ("3980", 0, "3980", 0, 1), ("c0", 0, "3980", 0, 0)]
 
 
 def main():
@@ -108,7 +110,9 @@ def main():
     wanted = replay[start:replay.index("\n}\n", start) + 3]
     for needle in ('readback_late::parse(e)', 'getenv("RX_VK_READBACK_LATE")', "return readback_late::wanted(rules, size, newest);",
                    # ((raiders) the default is Ocarina's alone: gpu/vk/vk_game.h, tests/test_game_gates.py)
-                   "if ((!e || !*e) && vk_game_oot.load(std::memory_order_relaxed)) {", "r.sizes = readback_late::default_sizes();", "r.newest = dev.policy.readback_late_newest;"):
+                   "if ((!e || !*e) && vk_game_oot.load(std::memory_order_relaxed)) {", "r.sizes = readback_late::default_sizes();", "r.newest = dev.policy.readback_late_newest;",
+                   # ((raiders) Raiders' default: the same sizes, after Ocarina's branch, unset only)
+                   "} else if (!e || !*e) {"):
         if needle not in wanted:
             raise SystemExit("vk_replay.cpp readback_late_wanted no longer has: " + needle)
     # (a range is read late only when its write-back is still pending and the rule names it; the wait is the other branch)
@@ -151,7 +155,7 @@ def main():
                                     " for another game" if other else "",
                                     (r.stdout + r.stderr).strip(), want))
         print("PASS: readback_late_wanted: the culling camera block read late by default, on a handheld the newest submission's "
-              "too, =0 none, the rules over it when set; another game none by default")
+              "too, =0 none, the rules over it when set; Raiders the 0x3980-byte ranges alone by default")
 
 
 if __name__ == "__main__":
