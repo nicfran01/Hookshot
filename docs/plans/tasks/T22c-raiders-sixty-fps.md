@@ -88,7 +88,8 @@ Gate 2's "held" is the check passed in each of three runs of the T17 route. Repo
   `docs/plans/reports/BLOCKER-T22b-2026-11-23.md` sections 3-5.
 - The developer docs and profiling tools **as T22d leaves them**: Longshot replaced `docs/development.md` with
   `gpu/vk/switches.def` and `docs/dev/`, and `scripts/crit.py`, `vkprof.py`, `prof.py`, `hotlist.py`, `framelog.py`
-  with `scripts/dev.py` (`068fb8eb`). T22d's report names the equivalent of each command below.
+  with `scripts/perf.py` (`threads`, `renderer`, `stacks`, `hotlist`) and `scripts/flash.py` (`068fb8eb`); our
+  `--regions` check is `scripts/raiders_framelog.py`. T22d's report names the equivalent of each command below.
 - The replay's threads, costs and descriptor writers on the synced code (Longshot's render thread, `a3565ac5`;
   `fbd42024`, `99e95fd5`); `host/rx_backend.c` `collect_in` (with `316f9319` and, if merged, `8859673e`).
 - `host/raiders_time.c` and `host/nn_vi.c` `fps_cap`, `frame_period` (T22b's cap and time log).
@@ -132,8 +133,8 @@ Gate 2's "held" is the check passed in each of three runs of the T17 route. Repo
    those runs and takes the new route baseline (`sync-base1`-`3`) on the synced build. Step 4 compares against T22d's
    baseline, not session 1's.
 2. **Where the time goes now (Deck, synced build).** One profiled run (`HOS_PROFILE=10`, `HOS_SAMPLE_ALL`,
-   `RX_VK_PASS_TIMING=1`), as T22 step 1, read with the `scripts/dev.py` equivalents of `crit.py` and `vkprof.py`
-   (T22d's report). Note its ub level and compare the shares with T22's section 2.
+   `RX_VK_PASS_TIMING=1`), as T22 step 1, read with `scripts/perf.py threads` and `scripts/perf.py renderer` (once
+   `crit.py` and `vkprof.py`; T22d's report). Note its ub level and compare the shares with T22's section 2.
    - **First, `collect_in`'s two figures.** T22's profile gave it 14.3% of the thread's self time; its own timer gives
      0.6-0.75 ms a frame (4-5%). Check how the sampler names an address with no symbol of its own (the nearest symbol
      before it), list what lies between `collect_in` and the next symbol, and give the share each measure gives on this
@@ -223,20 +224,20 @@ for r in c60-final1 c60-final2 c60-final3; do
 done
 #   590 frames or more in each run
 # line 2: the slowest time-log window from the 20th (about 100 s on)
-for r in c60-final1 c60-final2 c60-final3; do grep -o '[0-9.]* of wall time' work/runs/$r/hookshot_log.txt | tail -n +20 | sort -n | head -1; done
+for r in c60-final1 c60-final2 c60-final3; do grep -o '[0-9.]* of wall time' work/runs/$r/longshot_log.txt | tail -n +20 | sort -n | head -1; done
 #   0.98 of wall time or more in each run
 # line 3, and the numbers reported beside it
 for r in c60-final1 c60-final2 c60-final3; do
   awk -F, 'NR>1 && $2>=90 {print $3}' work/runs/$r/frames.csv | sort -n | awk -v r=$r '{a[NR]=$1; s+=$1; if($1>16.7)o++; if($1>33.4)t++} END{printf "%s: %d frames from 90 s, %.1f fps, p50 %.2f, p95 %.2f, p99 %.2f ms, %.1f%% over 16.7 ms, %.2f%% over 33.4 ms\n", r, NR, 1000*NR/s, a[int(NR*0.50)], a[int(NR*0.95)], a[int(NR*0.99)], 100*o/NR, 100*t/NR}'
 done
 #   p99 under 25 ms in each run (p95 is reported, not judged: a held 60 gives 20.5-21.0 ms)
-for r in c60-final1 c60-final2 c60-final3; do grep -o '[0-9]* ub updates' work/runs/$r/hookshot_log.txt | tail -n +10 | sort -n | awk '{a[NR]=$1} END{print a[int(NR/2)+1], "ub a frame (median)"}'; done
+for r in c60-final1 c60-final2 c60-final3; do grep -o '[0-9]* ub updates' work/runs/$r/longshot_log.txt | tail -n +10 | sort -n | awk '{a[NR]=$1} END{print a[int(NR/2)+1], "ub a frame (median)"}'; done
 #   reported for each run, with whether it is the low or the high level
-grep -c "skips a frame by vk_draw.cpp line" work/runs/c60-final*/hookshot_log.txt   # 0 each
-grep -ci "device lost" work/runs/c60-final*/hookshot_log.txt                       # 0 each
+grep -c "skips a frame by vk_draw.cpp line" work/runs/c60-final*/longshot_log.txt   # 0 each
+grep -ci "device lost" work/runs/c60-final*/longshot_log.txt                       # 0 each
 # the picture: T17c's route and check on the final build
 scripts/deck/run.sh ui3c 330 --window --user-from /home/deck/raiders/work/t17_user_seed -- HOS_INPUT_SCRIPT="$(cat games/raiders/scripts/area1_loop.txt)" HOS_HANDHELD=1 HOS_WINDOW_SIZE=1280x720 RX_VK_FRAMELOG=framelog && scripts/deck/fetch.sh ui3c
-.venv/bin/python -I scripts/framelog.py work/runs/ui3c/framelog --regions 60
+.venv/bin/python -I scripts/raiders_framelog.py work/runs/ui3c/framelog --regions 60
 #   T17c's UI criteria hold: HUD bottom left at most twice the higher control region; no 36+ block event at the water warning or the wipe
 ```
 - **Screenshots:** in the gear menu (still, so comparable by pixels) and by eye at matched places on the route, the final

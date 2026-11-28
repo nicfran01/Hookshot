@@ -6,12 +6,12 @@
 #                         [--args "WORD ..."] [-- NAME=VALUE ...]
 #
 # --args: more arguments for the executable, after its own (e.g. --args --prepare-shaders): plain words split at spaces.
-# Writes $DECK_ROOT/work/runs/<name>/: env.txt (the switches, read through HOS_ENV_FILE), hookshot_log.txt (what the
+# Writes $DECK_ROOT/work/runs/<name>/: env.txt (the switches, read through HOS_ENV_FILE), longshot_log.txt (what the
 # game printed), shots/ (RX_VK_SHOTS), peak_rss_kb.txt (the largest resident set of the run's processes, as
 # /usr/bin/time -v reports it: SteamOS has no time(1); only for a run that ends by itself: one stopped at the time
 # limit is not reaped through timeout, and its figure leaves the game out), and game_log.txt when the game wrote its
 # own log beside itself. Runs the
-# standalone build ($DECK_ROOT/work/sa/build/hookshot) when there is one, else the game folder ~/Games/raiders.
+# standalone build ($DECK_ROOT/work/sa/build/longshot) when there is one, else the game folder ~/Games/raiders.
 # scripts/deck/fetch.sh <name> brings the folder back to the Mac's work/runs/<name>/ (game output: never committed).
 # --net-check (T10): every 5 s while the game runs, its sockets (ss, the game process and its children) go to net.txt:
 # a TCP or UDP socket with a peer that is not loopback is a FAIL line; Unix-domain sockets (Wayland, PipeWire, D-Bus,
@@ -62,14 +62,14 @@ deck "bash -s -- $(quote "$R" "$name" "$secs" "$sound" "$window" "$netcheck" "$e
 set -euo pipefail
 R=$1 name=$2 secs=$3 sound=$4 window=$5 netcheck=$6 extra=$7 rss=$8 userfrom=$9; shift 9
 read -r -a more <<< "$extra"
-if [ -x "$R/work/sa/build/hookshot" ]; then
-    exe=$R/work/sa/build/hookshot
+if [ -x "$R/work/sa/build/longshot" ]; then
+    exe=$R/work/sa/build/longshot
     args=("$R/work/sa/image/image.bin" --romfs "$R/dump/romfs")   # (the standalone lift's image: make_game.py ships the same)
-elif [ -x "$HOME/Games/raiders/bin/hookshot" ]; then
-    exe=$HOME/Games/raiders/bin/hookshot
+elif [ -x "$HOME/Games/raiders/bin/longshot" ]; then
+    exe=$HOME/Games/raiders/bin/longshot
     args=()
 else
-    echo "run: no game built yet on the Deck (neither $R/work/sa/build/hookshot nor ~/Games/raiders/bin/hookshot):" \
+    echo "run: no game built yet on the Deck (neither $R/work/sa/build/longshot nor ~/Games/raiders/bin/longshot):" \
          "run scripts/deck/build.sh first" >&2
     exit 1
 fi
@@ -83,7 +83,6 @@ if [ -n "$userfrom" ]; then   # (T17: the run's own copy of a user folder)
 fi
 {
     echo "# scripts/deck/run.sh $name, $(date -Is), ${secs}s"
-    echo "HOOKSHOT_NO_UPDATE_CHECK=1"
     echo "RX_VK_SHOTS=$run/shots"
     [ "$window" = 1 ] || echo "HOS_HEADLESS=1"
     [ "$sound" = 1 ] || echo "HOS_AUDIO=0"
@@ -98,6 +97,12 @@ fi
         echo "$kv"
     done
 } > "$run/env.txt"
+# (T22d) the profile runtimes (host/pgo_rt.c, and the renderer's copy) look for HOS_PGO / RX_VK_PGO_FILE in a constructor,
+# before the game reads env.txt: those two go into its environment too
+pgo_env=()
+for kv in "$@"; do
+    case $kv in HOS_PGO=?*|RX_VK_PGO_FILE=?*) pgo_env+=("$kv") ;; esac
+done
 if [ "$window" = 1 ]; then
     export DISPLAY=${DISPLAY:-:0} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
     # (raiders, T13) Desktop Mode is Plasma on Wayland: over SSH, SDL finds neither display without WAYLAND_DISPLAY
@@ -113,8 +118,8 @@ c = subprocess.call(sys.argv[2:])
 open(sys.argv[1], "w").write("%d\n" % resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
 sys.exit(c if c >= 0 else 128 - c)' "$run/peak_rss_kb.txt")
 set +e
-(cd "$(dirname "$exe")" && HOS_ENV_FILE=$run/env.txt ${peak[@]+"${peak[@]}"} timeout --kill-after=15 "$secs" "$exe" \
-    ${args[@]+"${args[@]}"} --user "$user" ${more[@]+"${more[@]}"}) > "$run/hookshot_log.txt" 2>&1 < /dev/null &
+(cd "$(dirname "$exe")" && env HOS_ENV_FILE="$run/env.txt" ${pgo_env[@]+"${pgo_env[@]}"} ${peak[@]+"${peak[@]}"} timeout --kill-after=15 "$secs" "$exe" \
+    ${args[@]+"${args[@]}"} --user "$user" ${more[@]+"${more[@]}"}) > "$run/longshot_log.txt" 2>&1 < /dev/null &
 game=$!
 tree() { echo "$1"; local k; for k in $(pgrep -P "$1"); do tree "$k"; done; }
 sampler=
@@ -125,7 +130,7 @@ if [ "$rss" = 1 ]; then   # (T17) the game's resident set and the GPU's memory e
         echo "# t_s rss_kb hwm_kb vram_mb gtt_mb (GPU: ${dev:-none}, the whole GPU's)" > "$out"
         while kill -0 "$game" 2>/dev/null; do
             pid=
-            for p in $(tree "$game"); do [ "$(cat /proc/$p/comm 2>/dev/null)" = hookshot ] && pid=$p && break; done
+            for p in $(tree "$game"); do [ "$(cat /proc/$p/comm 2>/dev/null)" = longshot ] && pid=$p && break; done
             if [ -n "$pid" ]; then
                 r=$(awk '/^VmRSS:/{print $2}' /proc/$pid/status 2>/dev/null || true)
                 h=$(awk '/^VmHWM:/{print $2}' /proc/$pid/status 2>/dev/null || true)
@@ -166,20 +171,21 @@ if [ "$netcheck" = 1 ]; then   # (T10) the game's sockets every 5 s, classified 
         samples=$((samples + 1))
         sleep 5
     done
-    echo "# net-check: $samples samples every 5 s, $(grep -c ' FAIL ' "$net") failures" >> "$net"
+    # ((T22d) || true: grep -c counts 0 with exit status 1, which ended the run with an error when nothing failed)
+    echo "# net-check: $samples samples every 5 s, $(grep -c ' FAIL ' "$net" || true) failures" >> "$net"
 fi
 wait "$game"
 code=$?
 if [ -n "$sampler" ]; then wait "$sampler"; fi
 set -e
-own=$(dirname "$exe")/hookshot_log.txt
+own=$(dirname "$exe")/longshot_log.txt
 [ -f "$own" ] && [ "$own" -nt "$marker" ] && cp "$own" "$run/game_log.txt"
 rm -f "$marker"
 case $code in
     124|137) echo "run $name: stopped at the time limit" ;;
     *) echo "run $name: exited with $code" ;;
 esac
-echo "run $name: $(ls "$run/shots" | wc -l) screenshots, log $run/hookshot_log.txt"
+echo "run $name: $(ls "$run/shots" | wc -l) screenshots, log $run/longshot_log.txt"
 if [ "$netcheck" = 1 ]; then tail -1 "$run/net.txt"; fi
 if [ "$rss" = 1 ]; then tail -1 "$run/rss.txt"; fi
 if [ -s "$run/peak_rss_kb.txt" ]; then

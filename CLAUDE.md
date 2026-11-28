@@ -3,15 +3,19 @@
 A static recompilation of the user's own dump of *Splatoon Raiders* (Nintendo Switch 2, program
 `0400380020056000`, base game, main build `abb30e2fb1cdf3bf618a0da346b6e4274ea1e4f5`) to a native x86-64
 Linux program for the Steam Deck. It is a **fork of Hookshot** (https://github.com/NotRexed/Hookshot,
-GPL-3.0-or-later): the game's ARM64 code is lifted to C, Horizon OS is reimplemented in `host/`, and NVN2
-graphics calls are recorded and replayed on Vulkan in `gpu/vk/`.
+GPL-3.0-or-later), which continues as **Longshot** (https://git.magicbean.dev/MagicBeanDev/Longshot, the remote
+`longshot`, merged from since T22d): the game's ARM64 code is lifted to C, Horizon OS is reimplemented in `host/`, and
+NVN2 graphics calls are recorded and replayed on Vulkan in `gpu/vk/`.
 
 The plan is in `docs/plans/`. Work is done one task at a time from `docs/plans/tasks/`.
 
 **Until task T01 is done** this directory is not yet the fork: Hookshot's tree is the study clone at
 `refs/Hookshot/`, and every `nx2/`, `host/`, `gpu/`, `scripts/`, `tests/` path below means
 `refs/Hookshot/<path>`. T01 makes them root paths.
-Upstream's `AGENTS.md`, `CONTRIBUTING.md`, `docs/development.md` and `docs/design.md` still apply.
+Upstream's `AGENTS.md`, `CONTRIBUTING.md`, `docs/dev/developing.md` and `docs/dev/standards.md` still apply, under this
+file. **This file wins** over upstream's agent files (`AGENTS.md`, `.claude/skills/`): where they ask for an outward-facing
+action (Tooling's setup and `forge.py`, the team chat, the Test Farm, CI or plugin sign-ups, opening or readying a pull
+request) or contradict this file, follow this file and prepare the step for the user instead.
 
 ## Hard constraints (never break these)
 
@@ -31,12 +35,13 @@ Upstream's `AGENTS.md`, `CONTRIBUTING.md`, `docs/development.md` and `docs/desig
 
 ## Strategy in five lines
 
-- Keep upstream's paths so `git merge upstream/main` works. Do not rename or delete upstream files.
+- Keep upstream's paths so `git merge longshot/main` works (pin the commit first; never rebase). Do not rename or delete
+  upstream files.
 - Raiders-specific code goes in **new files**: `games/raiders/`, `host/raiders_*.c`, `host/nn_offline.c`,
   `scripts/deck/`. Shared files only gain a lookup into the per-game config (`nx2/game.py`).
 - Ocarina-specific upstream code is **gated on the game id**, not removed.
 - Mark edits to upstream files with `(raiders)` in a comment.
-- Generic fixes are candidates for upstream PRs (branch from `upstream/main`, one fix each).
+- Generic fixes are candidates for upstream PRs (branch from `longshot/main`, one fix each).
 
 ## Layout
 
@@ -90,8 +95,9 @@ scripts/deck/fetch.sh <name>              # log and screenshots back to work/run
 
 ## Debug switches
 
-Switches go in the environment or in `hookshot_env.txt` beside the game (`NAME=VALUE` per line). The full
-list is in `docs/development.md`; `grep -rn 'getenv("' host gpu/vk` finds the rest.
+Switches go in the environment or in `longshot_env.txt` beside the game (`NAME=VALUE` per line; it takes no paths:
+`HOS_ENV_FILE` does). The full list, ours included, is `gpu/vk/switches.def` (`tests/test_switch_table.py` holds it to
+the source).
 
 | Switch | Use |
 |---|---|
@@ -112,7 +118,7 @@ list is in `docs/development.md`; `grep -rn 'getenv("' host gpu/vk` finds the re
 | `RX_VK_VRAM_MB=<MB>`, `RX_VK_TEX_MAX_DIM=<px>` | Texture memory limits |
 | `RX_VK_PIPE_SKIP=0` | Wait for pipelines instead of skipping draws (accuracy screenshots) |
 
-Logs: `hookshot_log.txt` in the game folder (the last run; `.1`-`.4` are older). On the Deck, GPU resets show
+Logs: `longshot_log.txt` in the game folder (the last run; `.1`-`.4` are older). On the Deck, GPU resets show
 in `journalctl -k | grep -E "amdgpu|gfx_"`.
 
 ## Conventions

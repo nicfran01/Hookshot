@@ -8,12 +8,12 @@ One line per merge of upstream into the fork (`03-architecture.md` §6): `upstre
 **Upstream moved (2026-11-23).** GitHub's `NotRexed/Hookshot` returns 404 and `git fetch upstream` fails; the local
 `upstream/main` stays at `78e1112`. Longshot, Hookshot's continuation, has `78e1112` as an ancestor and was 1,251
 commits ahead at `90fae88c` (2026-11-23). It is fetched as the remote `longshot` (`main` only, no tags, push URL
-`DISABLED`). All verified in `BLOCKER-T22c-2026-11-23.md` section 4. No merge from it has been made yet: the table's
-next line is T22d's.
+`DISABLED`). All verified in `BLOCKER-T22c-2026-11-23.md` section 4. The first merge from it is T22d's (below).
 
 | Date | Upstream commit | Conflicts |
 |---|---|---|
 | 2026-11-10 | `78e1112d70d8124a8009d67a97a126ef31390b8b` (`upstream/main` as fetched; merge of upstream PR #1910) | initial |
+| 2026-11-24 | `8aa5ab876d7cc3d5a19850f3cf7f29b2172c1863` (`longshot/main` pinned, T22d) | 40 files: content `.gitignore`, `gpu/vk/vk_api.h`, `vk_draw.cpp`, `vk_draw.h`, `vk_memory.cpp`, `vk_menu.cpp`, `vk_replay.cpp`, `vk_shader.cpp`, `host/discord_rpc.c`, `hos.h`, `hos_main.c`, `hos_sdl.c`, `hos_thread.c`, `nn_applet.c`, `nn_audio.c`, `nn_vi.c`, `nn_video.c`, `nvn_native.c`, `posix/win32_posix.c`, `nx2/build.py`, `chunks.py`, `lift.py`, `make_game.py`, `prompt_assets.py`, `standalone.py`, `test_leaf.py`, `tests/pipeline_play_cache_test.cpp`, `test_env_file.py`, `test_pipeline_play_cache.py`, `test_present_trace.py`; modify/delete `docs/development.md`, `readme.md`, `scripts/framelog.py`, `hotlist.py`, `prof.py`, `tests/parallel_rb_refresh_test.cpp`, two workflows; rename/delete two `*.yml.disabled`. Resolutions: `T22d-longshot-sync.md` |
 
 From T22d on, the "Upstream commit" column names the pinned `longshot/main` commit.
 

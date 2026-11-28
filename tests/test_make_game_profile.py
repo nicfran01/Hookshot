@@ -1,7 +1,7 @@
 """(raiders, T20) Game-free: nx2/make_game.py's Steam Deck profile. games/<id>/deck_env.txt becomes the game folder's
-hookshot_env.txt with --profile deck, or on SteamOS (/etc/os-release ID=steamos) unless --profile desktop says otherwise;
-a hookshot_env.txt already in the folder (the player's) is never replaced; a game without the file gets nothing. The
-shipped deck_env.txt holds only lines the game takes from hookshot_env.txt (its own switch names, no paths, host/hos_main.c),
+longshot_env.txt with --profile deck, or on SteamOS (/etc/os-release ID=steamos) unless --profile desktop says otherwise;
+a longshot_env.txt already in the folder (the player's) is never replaced; a game without the file gets nothing. The
+shipped deck_env.txt holds only lines the game takes from longshot_env.txt (its own switch names, no paths, host/hos_main.c),
 each with the report that set it.
 
 Run with: python -I tests/test_make_game_profile.py
@@ -44,7 +44,7 @@ class DeckProfile(unittest.TestCase):
         return said, printed.getvalue()
 
     def env(self):
-        return self.out / "hookshot_env.txt"
+        return self.out / "longshot_env.txt"
 
     def test_steamos_is_found(self):
         self.assertTrue(make_game.on_steamos(str(self.steamos)))
@@ -58,7 +58,7 @@ class DeckProfile(unittest.TestCase):
         said, printed = self.profile(None, self.steamos)
         self.assertEqual(self.env().read_bytes(), DECK_ENV.read_bytes())
         self.assertIn("SteamOS", said)
-        self.assertIn("hookshot_env.txt", printed)
+        self.assertIn("longshot_env.txt", printed)
 
     def test_elsewhere_only_when_asked(self):
         self.assertIsNone(self.profile(None, self.other)[0])
@@ -97,7 +97,7 @@ class DeckProfile(unittest.TestCase):
             m = re.fullmatch(r"([A-Z][A-Z0-9_]*)=([^\s#]*)", line)
             self.assertTrue(m, line)   # (NAME=VALUE, no trailing comment: the game would read it as part of the value)
             name, value = m.groups()
-            self.assertTrue(name.startswith(("RX_", "HOS_", "HOOKSHOT_", "EDEN_", "NVN_", "TOTK_", "SDL_")), line)
+            self.assertTrue(name.startswith(("RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_")), line)   # (host/hos_main.c env_line_allowed)
             self.assertNotIn(name, ("HOS_ENV_FILE", "SDL_DYNAMIC_API"))
             self.assertFalse(set(value) & set("/\\") or value.startswith("~"), line)   # (no paths: left out by the game)
             self.assertNotIn(name, names, line)

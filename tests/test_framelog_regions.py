@@ -1,4 +1,4 @@
-"""(raiders, T17a) scripts/framelog.py --regions: one-frame jumps per block region, and the large-event list.
+"""(raiders, T17a) scripts/raiders_framelog.py --regions (scripts/framelog.py before T22d): one-frame jumps per block region, and the large-event list.
 
 Synthetic captures only (flat grey frames with painted blocks): no game output.
 """
@@ -14,7 +14,7 @@ import numpy as np
 
 RUN_ALL_MODULES = ["numpy"]
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "framelog.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "raiders_framelog.py"
 spec = importlib.util.spec_from_file_location("framelog", SCRIPT)
 log = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(log)
@@ -31,7 +31,7 @@ def paint(img, row, col, v):
 
 class RegionTests(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.TemporaryDirectory(prefix="hookshot-framelog-regions-")
+        self.folder = tempfile.TemporaryDirectory(prefix="longshot-framelog-regions-")
         self.addCleanup(self.folder.cleanup)
         self.path = Path(self.folder.name) / "framelog"
 

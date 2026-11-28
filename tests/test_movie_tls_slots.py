@@ -34,6 +34,10 @@ typedef pthread_rwlock_t SRWLOCK;
 #define SRWLOCK_INIT PTHREAD_RWLOCK_INITIALIZER
 #define AcquireSRWLockShared pthread_rwlock_rdlock
 #define ReleaseSRWLockShared pthread_rwlock_unlock
+#define AcquireSRWLockExclusive pthread_rwlock_wrlock
+#define ReleaseSRWLockExclusive pthread_rwlock_unlock
+static int hos_game_is(const char *id) { return id[0] == 'o'; }   /* (Ocarina: its core-cache key is looked for) */
+static void *hos_guest_range(uint64_t a, size_t n) { (void)a; (void)n; return NULL; }
 #define InterlockedCompareExchange(p, x, c) __sync_val_compare_and_swap((p), (c), (x))
 #define HOS_TLS_SLOTS 32
 typedef struct { uint64_t x[32]; } Ctx;

@@ -1,4 +1,4 @@
-// (hookshot) AMD FSR 3.1's upscaler as our own dispatches over AMD's vendored passes, and its place in the gameplay upscale's
+// (longshot) AMD FSR 3.1's upscaler as our own dispatches over AMD's vendored passes, and its place in the gameplay upscale's
 // dispatch (fsr3_upscale, at the end); see vk_fsr3.h.
 //
 // The resource table and the per-pass binding lists are the SDK's, not ours: ffx_fsr3upscaler.cpp decides the formats and
@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -17,14 +18,17 @@
 #include <vector>
 
 #include "vk_fsr3.h"
+#include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 #include "vk_fsr3_inputs.h"
 #include "vk_draw.h"      // (descriptors_disturbed)
 #include "vk_gprof.h"     // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
 #include "vk_menu.h"
+#include "vk_reactive.h"
 #include "vk_temporal.h"   // (temporal_env_chosen: RX_VK_DLSS / RX_VK_FSR4 over the row's FSR 3.1)
 #include "vk_texture.h"
 #include "upscaler_rows.h"
 
+#include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/dlss_out_comp_spv.h"   // (the network's output from a picture: its encoding squared back, as for DLSS)
 #include "shaders/fsr3_accumulate_comp_spv.h"
 #include "shaders/fsr3_luma_instability_comp_spv.h"
@@ -54,6 +58,7 @@ struct PassInfo {
     size_t spv_bytes;
     const Kind* bindings;
     size_t binding_count;
+    const char* spv_name;   ///< the array's, for builtin_spv (RX_VK_SHADER_DIR)
 };
 
 constexpr Kind PREPARE_INPUTS[]{T, T, T, I, I, I, I, I, U};
@@ -64,7 +69,7 @@ constexpr Kind PREPARE_REACTIVITY[]{T, T, T, T, T, T, T, T, T, I, I, I, U};
 constexpr Kind LUMA_INSTABILITY[]{T, T, T, T, T, T, T, I, I, U};
 constexpr Kind ACCUMULATE[]{T, T, T, T, T, T, T, T, T, I, I, I, U};
 
-#define PASS(n, spv, b) PassInfo{n, spv, sizeof spv, b, sizeof b / sizeof b[0]}
+#define PASS(n, spv, b) PassInfo{n, spv, sizeof spv, b, sizeof b / sizeof b[0], #spv}
 
 /// The passes, in the order PassId numbers them. The two _nowave pyramids are alternatives to the two before them, for
 /// devices without the subgroup operations the single-pass downsampler wants. FSR's own sharpening (accumulate_sharpen and
@@ -183,13 +188,8 @@ struct State {
     Image dilated_motion_vectors, dilated_depth, previous_nearest_depth, dilated_reactive_masks;
     Image frame_info, spd_atomic, lanczos_lut, default_reactive, output;
     uint32_t render_width = 0, render_height = 0, upscale_width = 0, upscale_height = 0;
-    // The uniform buffer the constant blocks are written into, one set of slots per frame in flight so a frame being read
-    // is not overwritten.
-    VkBuffer uniforms = VK_NULL_HANDLE;
-    VmaAllocation uniforms_memory = nullptr;
-    void* uniforms_mapped = nullptr;
+    // Constant block layout; storage belongs to each recording, not a fixed frame ring.
     VkDeviceSize slot_fsr = 0, slot_spd = 0, frame_stride = 0;
-    uint32_t uniform_frame = 0;
     // History, as fsr3upscalerDispatch carries it.
     int32_t previous_render_size[2]{};
     int32_t previous_upscale_size[2]{};
@@ -198,11 +198,9 @@ struct State {
     uint32_t parity = 0;
     bool first_evaluation = true;   ///< the images are new: their first layout, cleared
     bool lut_uploaded = false;
-    // Images of an earlier size, freed once the frames that may still read them are done (texture_frame_no)
+    // Images of an earlier size, released only after their GPU uses complete.
     std::vector<std::pair<uint64_t, Image>> dead;
 };
-
-constexpr uint32_t kUniformFrames = 4;   // (more than the swapchain's images in flight)
 
 State g;
 
@@ -213,16 +211,16 @@ void destroy_now(Image& t) {
     t = Image{};
 }
 
-/// An image let go: destroyed a few presents on, as work recorded with it may still be in flight
+/// Retain every view and its image until a later submission covers the old recordings.
 void drop_image(Image& t) {
-    if (t.image) g.dead.push_back({texture_frame_no(), std::move(t)});
+    if (t.image) g.dead.push_back({vk_retirement_value(), std::move(t)});
     t = Image{};
 }
 
 void free_dead() {
-    const uint64_t now = texture_frame_no();
+    const uint64_t now = vk_timeline_completed();
     for (size_t i = 0; i < g.dead.size();) {
-        if (now - g.dead[i].first > 4) {
+        if (g.dead[i].first && now >= g.dead[i].first) {
             destroy_now(g.dead[i].second);
             g.dead[i] = std::move(g.dead.back());
             g.dead.pop_back();
@@ -246,7 +244,8 @@ bool make_image(Image& t, VkFormat format, uint32_t width, uint32_t height, uint
     ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    // (longshot: and a copy's source: the output's picture goes into vk_temporal.cpp's chain output, kChainEngine)
+    ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (!create_image(ci, t.image, t.memory, false)) {
         logf("vk: fsr3: a %ux%u image (format %d) was not made", t.width, t.height, (int)format);
@@ -291,15 +290,19 @@ bool make_pipeline(Pipeline& p, const PassInfo& info) {
     pi.setLayoutCount = 1, pi.pSetLayouts = &p.set;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &p.layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = info.spv_bytes;
-    mi.pCode = info.spv;
+    const auto spv = builtin_spv(info.spv_name, info.spv, info.spv_bytes);
+    mi.codeSize = spv.size;
+    mi.pCode = spv.code;
     VkShaderModule m = VK_NULL_HANDLE;
-    if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
+    {
+        IntelDriverGate gate;   // (released before shared_compute_pipeline, which takes the same lock)
+        if (extern_guarded_shader_module(&mi, &m) != VK_SUCCESS) return false;
+    }
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main",
                 nullptr};
     ci.layout = p.layout;
-    // (hookshot, a stutter: through the pipeline cache kept across runs. Made with none, FSR 3.1's dozen passes were compiled
+    // (longshot, a stutter: through the pipeline cache kept across runs. Made with none, FSR 3.1's dozen passes were compiled
     // again at every start, inside the first upscaled frame: a 2.7 s first frame of play against 1.0 s without FSR, 2026-11-10)
     const VkResult made = shared_compute_pipeline(&ci, &p.pipeline);
     vkDestroyShaderModule(dev.device, m, nullptr);
@@ -343,16 +346,13 @@ bool formats_supported() {
     return true;
 }
 
-/// The uniform buffer the two constant blocks (and the Lanczos table, once) are written into: host visible and mapped, with
-/// a set of slots per frame in flight so writing one frame cannot disturb a frame still being read.
-bool make_uniforms() {
+/// Aligned constant block offsets; the recording supplies storage for each evaluation.
+void make_uniform_layout() {
     const VkDeviceSize align = std::max<VkDeviceSize>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
     const auto round_up = [align](VkDeviceSize n) { return (n + align - 1) / align * align; };
     g.slot_fsr = round_up(sizeof(Constants));
     g.slot_spd = round_up(sizeof(SpdConstants));
     g.frame_stride = g.slot_fsr + g.slot_spd + round_up(128 * sizeof(int16_t));
-    return create_buffer(g.frame_stride * kUniformFrames, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                         true, g.uniforms, g.uniforms_memory, &g.uniforms_mapped);
 }
 
 /// Records one pass: its descriptors pushed in the order the pass file numbers them, then the two samplers it declares at
@@ -418,7 +418,8 @@ bool prepare(uint32_t render_width, uint32_t render_height, uint32_t upscale_wid
     if (!supported()) return false;
     if (!g.tried) {
         g.tried = true;
-        g.ok = make_samplers() && make_uniforms();
+        make_uniform_layout();
+        g.ok = make_samplers();
         for (size_t i = 0; i < kPassCount && g.ok; i++) {
             const bool needed = g.wave ? (i != P_LUMA_PYRAMID_NOWAVE && i != P_SHADING_CHANGE_PYRAMID_NOWAVE)
                                        : (i != P_LUMA_PYRAMID && i != P_SHADING_CHANGE_PYRAMID);
@@ -473,6 +474,16 @@ bool prepare(uint32_t render_width, uint32_t render_height, uint32_t upscale_wid
 
 } // namespace
 
+int prepare_sizes(uint32_t render_width, uint32_t render_height, uint32_t upscale_width, uint32_t upscale_height) {
+    if (!supported()) return -1;
+    free_dead();   // (as upscale does first: a prepare that fails retires what it made, and the next try must not keep it all)
+    const bool had = g.output.image && g.render_width == std::max(1u, render_width) &&
+                     g.render_height == std::max(1u, render_height) && g.upscale_width == std::max(1u, upscale_width) &&
+                     g.upscale_height == std::max(1u, upscale_height);
+    if (!prepare(render_width, render_height, upscale_width, upscale_height)) return g.tried && !g.ok ? -1 : 0;
+    return had ? 1 : 2;
+}
+
 bool supported() {
     if (!dev.device) return false;   // (asked before the device is made, by the menu: not an answer to keep)
     static const bool answer = [] {
@@ -498,10 +509,29 @@ bool supported() {
     return answer;
 }
 
+uint64_t memory() {
+    uint64_t sum = 0;
+    for (const Image* t : all_images())
+        if (t->image) sum += allocation_size(t->memory);
+    return sum;
+}
+
+void release() {
+    for (Image* t : all_images()) drop_image(*t);   // (retired: freed once the GPU's uses of them are done)
+    g.render_width = g.render_height = g.upscale_width = g.upscale_height = 0;
+    free_dead();
+    // (what the GPU still uses is freed by the chain a few frames on: otherwise only FSR 3.1's next upscale freed it, and
+    // after the row went back to the game's upscaler its images stayed for the session)
+    if (!g.dead.empty()) temporal_later([] { free_dead(); });
+}
+
 bool upscale(VkCommandBuffer cmd, const Inputs& in) {
     free_dead();
     if (!in.color || !in.depth || !in.motion) return false;
     if (!prepare(in.render_width, in.render_height, in.upscale_width, in.upscale_height)) return false;
+
+    const UniformUpload uniforms = uniform_upload(g.frame_stride);
+    if (!uniforms.binding) return false;
 
     const bool first = g.first_evaluation;
     const bool reset = in.reset || first;
@@ -550,10 +580,9 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
     spd.num_work_groups = spd_x * spd_y;
     spd.render_size[0] = g.render_width, spd.render_size[1] = g.render_height;
 
-    // This frame's slots, written through the mapped buffer.
-    const VkDeviceSize base = (VkDeviceSize)(g.uniform_frame % kUniformFrames) * g.frame_stride;
-    g.uniform_frame++;
-    uint8_t* const mapped = (uint8_t*)g.uniforms_mapped + base;
+    // This evaluation owns its constants until its recording has completed.
+    const VkDeviceSize base = uniforms.binding.offset;
+    uint8_t* const mapped = uniforms.mapped;
     memcpy(mapped, &k, sizeof k);
     memcpy(mapped + g.slot_fsr, &spd, sizeof spd);
     const VkDeviceSize lut_at = g.slot_fsr + g.slot_spd;
@@ -567,7 +596,7 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
         }
         memcpy(mapped + lut_at, weights, sizeof weights);
     }
-    flush_mapped(g.uniforms_memory, g.frame_stride * kUniformFrames);
+    flush_mapped_range(uniforms.memory, uniforms.binding.offset, uniforms.binding.size);
 
     const uint32_t p = g.parity, q = p ^ 1u;
 
@@ -606,7 +635,7 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
         copy.bufferOffset = base + lut_at;
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.imageExtent = {128, 1, 1};
-        vkCmdCopyBufferToImage(cmd, g.uniforms, g.lanczos_lut.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+        vkCmdCopyBufferToImage(cmd, uniforms.binding.buffer, g.lanczos_lut.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
     }
     // Per frame: the nearest-depth scratch, the SPD counter and its mips; the history on a reset.
     const VkClearColorValue zero{};
@@ -629,8 +658,8 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
     const Resource color{in.color}, depth{in.depth}, motion{in.motion};
     const Resource exposure = tex(g.frame_info);   // (FSR computes its own exposure)
     const Resource current_luma = tex(g.luma[p]);
-    const Resource cb_fsr{VK_NULL_HANDLE, g.uniforms, base, g.slot_fsr};
-    const Resource cb_spd{VK_NULL_HANDLE, g.uniforms, base + g.slot_fsr, g.slot_spd};
+    const Resource cb_fsr{VK_NULL_HANDLE, uniforms.binding.buffer, base, g.slot_fsr};
+    const Resource cb_spd{VK_NULL_HANDLE, uniforms.binding.buffer, base + g.slot_fsr, g.slot_spd};
     const auto groups = [](int32_t size, uint32_t tile) { return ((uint32_t)std::max(1, size) + tile - 1) / tile; };
     const auto run = [&](size_t pass, std::initializer_list<Resource> res, uint32_t gx, uint32_t gy) {
         record_pass(cmd, pass, res.begin(), res.size(), gx, gy);
@@ -657,7 +686,8 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
         spd_x, spd_y);
     run(P_SHADING_CHANGE, {tex(g.spd_mips), tex(g.shading_change), cb_fsr}, groups(rw / 2, 8), groups(rh / 2, 8));
     run(P_PREPARE_REACTIVITY,
-        {tex(g.previous_nearest_depth), tex(g.dilated_motion_vectors), tex(g.dilated_depth), tex(g.default_reactive),
+        {tex(g.previous_nearest_depth), tex(g.dilated_motion_vectors), tex(g.dilated_depth),
+         in.reactive ? Resource{in.reactive} : tex(g.default_reactive),
          tex(g.default_reactive), tex(g.accumulation[p]), tex(g.shading_change), current_luma, exposure,
          tex(g.dilated_reactive_masks), tex(g.new_locks), tex(g.accumulation[q]), cb_fsr},
         groups(rw, 8), groups(rh, 8));
@@ -668,7 +698,7 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
     run(P_ACCUMULATE,
         {exposure, tex(g.dilated_reactive_masks), tex(g.dilated_motion_vectors), tex(g.internal_upscaled[p]),
          tex(g.lanczos_lut), tex(g.farthest_depth_mip1), current_luma, tex(g.farthest_depth), color,
-         tex(g.internal_upscaled[q]), tex(g.output), tex(g.new_locks), cb_fsr},
+         tex(g.internal_upscaled[q]), in.output ? Resource{in.output} : tex(g.output), tex(g.new_locks), cb_fsr},
         groups(uw, 8), groups(uh, 8));
     g.parity = q;
     return true;
@@ -724,9 +754,13 @@ bool make_out_pipeline() {
     pi.setLayoutCount = 1, pi.pSetLayouts = &o.set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &o.layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof DLSS_OUT_COMP_SPV, mi.pCode = DLSS_OUT_COMP_SPV;
+    const auto spv = BUILTIN_SPV(DLSS_OUT_COMP_SPV);
+    mi.codeSize = spv.size, mi.pCode = spv.code;
     VkShaderModule m = VK_NULL_HANDLE;
-    if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) return false;
+    {
+        IntelDriverGate gate;   // (released before shared_compute_pipeline, which takes the same lock)
+        if (extern_guarded_shader_module(&mi, &m) != VK_SUCCESS) return false;
+    }
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main",
                 nullptr};
@@ -753,7 +787,7 @@ bool fail(const char* why) {   // (the network runs: why, when it changes and ev
 
 } // namespace
 
-bool fsr3_wanted() {
+bool fsr3_chosen() {
     static const int env = env_switch("RX_VK_FSR");
     if (env == 0) return false;
     // (the Upscaler row's FSR 3.1, upscaler_rows.h, read each time: the row changes it while the game runs. RX_VK_DLSS=1 / 2
@@ -761,15 +795,125 @@ bool fsr3_wanted() {
     return (env > 0 || (opts.dlss == upscaler_rows::FSR3 && !temporal_env_chosen())) && fsr3::supported();
 }
 
+bool fsr3_on_chain() {
+    static const bool on = env_switch("RX_VK_FSR3_CHAIN") != 0;
+    return on;
+}
+
+bool fsr3_wanted() { return !fsr3_on_chain() && fsr3_chosen(); }
+
+// ---- (longshot) FSR 3.1 as an engine of the temporal chain (vk_temporal.cpp) ----
+// The chain's frame into the passes above: its colour (the network's input as it samples it), its depth reversed for FSR
+// (the chain's prep takes it so for an engine with fsr_depth), its motion toward the frame before in render pixels with the
+// skinned draws' own drawn over the camera's (vk_temporal.cpp actor_motion), and the jitter the host gave the camera. The
+// passes' picture (RGBA16F at the output size) is copied into the chain's output. The existing perceptual path squares it
+// into the network's packed output; PsychoV35's linear HDR path writes it unchanged into matching RGBA16F output.
+namespace {
+struct ChainState {
+    std::chrono::steady_clock::time_point last{};
+    uint64_t drawn = 0;
+    bool told = false;
+};
+ChainState& chain_state() {
+    static ChainState& c = *new ChainState;   // (never destroyed: as the chain's own state)
+    return c;
+}
+bool chain_start() { return fsr3::supported(); }
+int chain_prepare(VkCommandBuffer, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, bool, uint32_t* in_w, uint32_t* in_h,
+                  const char** why) {
+    // (the passes' pipelines and images for these sizes, here and not in the evaluation: an image that cannot be made now
+    // (VRAM full as the size changes) is "not this frame", and the next frame tries again, as fsr3_upscale's own path did)
+    *in_w = rw, *in_h = rh;
+    const int r = fsr3::prepare_sizes(rw, rh, ow, oh);
+    if (r == 0) *why = "its images could not be made at this size";
+    if (r < 0) *why = "its passes could not be made";
+    return r;
+}
+bool chain_evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
+    ChainState& c = chain_state();
+    fsr3_math::Camera camera;
+    if (!fsr3_math::camera_from_projection(f.projection, camera)) {
+        logf("vk: fsr3 on the chain: the scene's projection is not one FSR takes");
+        return false;
+    }
+    if (!f.color.view || !f.depth.view || !f.motion.view || !f.output.image || f.output.format != VK_FORMAT_R16G16B16A16_SFLOAT)
+        return false;
+    const bool direct_out = f.output.view != VK_NULL_HANDLE && (f.output.usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0;
+    fsr3::Inputs ai;
+    ai.color = f.color.view, ai.depth = f.depth.view, ai.motion = f.motion.view;
+    if (direct_out) ai.output = f.output.view;
+    ai.render_width = f.render_w, ai.render_height = f.render_h;
+    ai.upscale_width = f.output.width, ai.upscale_height = f.output.height;
+    ai.jitter[0] = f.jitter[0], ai.jitter[1] = f.jitter[1];
+    ai.jitter_phases = f.jitter_phases ? f.jitter_phases : 8;
+    ai.camera = camera;
+    const auto now = std::chrono::steady_clock::now();
+    ai.frame_time_ms = c.last.time_since_epoch().count() && !f.reset
+                           ? (float)std::min(250.0, std::chrono::duration<double, std::milli>(now - c.last).count())
+                           : 16.667f;
+    c.last = now;
+    ai.reset = f.reset;
+    // (what the scene's transparent draws changed, when RX_VK_REACTIVE asks for it and there were any: vk_reactive.h. The
+    // same mask DLSS gets on this chain, as large as the chain's inputs; without one FSR's default reactivity, as before)
+    if (reactive::Mask m; reactive::mask(cmd, f.render_w, f.render_h, f.color.width, f.color.height, f.color.view, m))
+        ai.reactive = m.view;
+    if (!fsr3::upscale(cmd, ai)) return false;
+    if (!direct_out) {
+        const VkImage picture = fsr3::output_image();
+        if (!picture) return false;
+        const auto barrier = [&](VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+                                 VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access) {
+            VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+            b.srcStageMask = src_stage, b.srcAccessMask = src_access;
+            b.dstStageMask = dst_stage, b.dstAccessMask = dst_access;
+            VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            di.memoryBarrierCount = 1, di.pMemoryBarriers = &b;
+            vkCmdPipelineBarrier2(cmd, &di);
+        };
+        barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        VkImageCopy region{};
+        region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.extent = {f.output.width, f.output.height, 1};
+        vkCmdCopyImage(cmd, picture, VK_IMAGE_LAYOUT_GENERAL, f.output.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+        barrier(VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    }
+    if (++c.drawn % 600 == 0 || !c.told)
+        logf("vk: fsr3 on the chain: %llu frames drawn, %ux%u -> %ux%u, jitter %+.3f %+.3f px of %u phases, depth %s",
+             (unsigned long long)c.drawn, f.render_w, f.render_h, f.output.width, f.output.height, f.jitter[0], f.jitter[1],
+             ai.jitter_phases, camera.flip_depth ? "reversed for FSR by the chain" : "reversed already");
+    c.told = true;
+    return true;
+}
+void chain_release() { fsr3::release(); }   // (the passes stay; their images are made again when FSR 3.1 draws next)
+uint64_t chain_memory() { return fsr3::memory(); }   // (its internal images, for the chain's status line)
+// The vendored passes are already compiled with HDR_COLOR_INPUT=1. Only PsychoV35 opts into
+// the chain's linear HDR preparation/output; keep Vanilla's existing perceptual path unchanged.
+bool chain_hdr() {
+    static const bool enabled = upscaler_rows::psychov35_compatibility(env_switch("RX_VK_PSYCHOV35_DLSS"));
+    return enabled && scene_tonemap_on();
+}
+// (fsr_depth: its passes are built with FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH, scripts/shaders.py fsr3; retry: an
+// evaluation that fails (no room for its constants in the frame's stream) leaves that frame to the network, and the next one
+// tries again. Named, so a field added to TemporalEngine cannot shift these into another)
+const TemporalEngine kChainEngine{.name = "AMD FSR 3.1", .short_name = "FSR 3.1", .start = chain_start,
+                                  .prepare = chain_prepare, .evaluate = chain_evaluate, .release = chain_release,
+                                  .memory = chain_memory, .hdr = chain_hdr, .fsr_depth = true, .retry = true};
+} // namespace
+
+const TemporalEngine* fsr3_engine() { return &kChainEngine; }
+
 bool fsr3_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,
                   VkImageView out_view, uint32_t out_level) {
     const bool upscaling = fsr3_wanted();
     if (!upscaling && !fsr3_inputs::wanted()) return false;
     if (!in || !in_view || !out || !out_view) return false;
+    if (!fsr3_inputs::colour_pair(in->format, out->format)) return false;
     // (another network of the upscale's shape, as temporal_upscale takes them: only the scene into the picture. The gameplay
     // networks sample the scene's B10G11R11 colour and write the B10G11R11 picture)
-    if (!known && (in->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
-                   (out->width >> out_level) <= in->width || !fsr3_inputs::is_scene(in)))
+    if (!known && ((out->width >> out_level) <= in->width || !fsr3_inputs::is_scene(in)))
         return false;
     fsr3_inputs::Frame f;
     if (!fsr3_inputs::prepare(cmd, in, in_view, f)) return upscaling ? fail("its inputs could not be made") : false;
@@ -791,6 +935,8 @@ bool fsr3_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
     ai.camera = f.camera;
     ai.frame_time_ms = f.frame_ms;
     ai.reset = f.reset;
+    // (what the scene's transparent draws changed, when RX_VK_REACTIVE asks for it and there were any: vk_reactive.h)
+    if (reactive::Mask m; reactive::mask(cmd, f.width, f.height, f.width, f.height, f.color, m)) ai.reactive = m.view;
     if (!fsr3::upscale(cmd, ai)) return fail("its passes could not be recorded");
     {
         const int32_t pc[2] = {(int32_t)ow, (int32_t)oh};
@@ -819,6 +965,12 @@ bool fsr3_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
         logf("vk: fsr3 %ux%u -> %ux%u with assembled depth and camera motion (network %016llx; jitter %+.3f %+.3f px, "
              "%u phases)",
              f.width, f.height, ow, oh, (unsigned long long)key, f.jitter[0], f.jitter[1], ai.jitter_phases);
+    }
+    if (upscale_route::wanted()) {   // (the FPS counter's footer, upscale_route.h: FSR 3.1 drew the picture)
+        upscale_route::Sample r;
+        r.route = upscale_route::Route::Engine, r.engine = upscaler_rows::FSR3;
+        r.in_w = in->width, r.in_h = in->height, r.out_w = ow, r.out_h = oh;
+        upscale_route::publish(r);
     }
     return true;
 }

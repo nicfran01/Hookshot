@@ -1,4 +1,4 @@
-// The play caches of gpu/vk/vk_draw.cpp (struct PlayCache to the end of create_cached) extracted unmodified, on a model of
+// The play caches and init of gpu/vk/vk_draw.cpp, extracted unmodified, on a model of
 // Vulkan pipeline caches: a cache is a set of pipeline keys, its data "FAKE" and the keys. The driver keeps a disk cache of its own,
 // and, as NVIDIA's does, copies a pipeline it takes from there into the cache the pipeline is asked of. No driver is loaded.
 #include <algorithm>
@@ -10,11 +10,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
+#include "compute_gate.h"   // the scoped Linux memory budget in the extracted pcache_load_off
 #ifdef _WIN32
 #define NOMINMAX   // (the extracted code calls std::max: no min/max macros from windows.h)
 #include <windows.h>
@@ -26,21 +31,8 @@ void Sleep(unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(
 using VkResult = int;
 constexpr VkResult VK_SUCCESS = 0, VK_ERROR_UNKNOWN = -13, VK_PIPELINE_COMPILE_REQUIRED = 1000297000;
 constexpr unsigned VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT = 0x100;
-enum { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO = 17, VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO = 1000192000 };
-// (raiders, T21) the pipeline creation feedback, as Vulkan 1.3 has it
-constexpr uint32_t VK_API_VERSION_1_2 = (1u << 22) | (2u << 12), VK_API_VERSION_1_3 = (1u << 22) | (3u << 12);
-constexpr unsigned VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT = 1, VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT = 2;
-struct VkPipelineCreationFeedback {
-    unsigned flags;
-    uint64_t duration;
-};
-struct VkPipelineCreationFeedbackCreateInfo {
-    int sType;
-    const void* pNext;
-    VkPipelineCreationFeedback* pPipelineCreationFeedback;
-    uint32_t pipelineStageCreationFeedbackCount;
-    VkPipelineCreationFeedback* pPipelineStageCreationFeedbacks;
-};
+constexpr unsigned VK_PIPELINE_CREATE_LIBRARY_BIT_KHR = 0x800;
+enum { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO = 17 };
 struct FakeCache {
     std::mutex mu;
     std::set<uint64_t> keys;
@@ -56,19 +48,45 @@ struct VkPipelineCacheCreateInfo {
     size_t initialDataSize = 0;
     const void* pInitialData = nullptr;
 };
+enum VkDriverId { VK_DRIVER_ID_AMD_PROPRIETARY = 1, VK_DRIVER_ID_NVIDIA_PROPRIETARY = 4 };
 struct {
     int device = 1;
     struct { bool pipelineCreationCacheControl = true; } vk13;
-    struct { uint32_t apiVersion = VK_API_VERSION_1_3; } props;
+    struct { unsigned vendorID = 0; } props;
+    VkDriverId driver_id = VK_DRIVER_ID_AMD_PROPRIETARY;   // (not NVIDIA's: pcache_load_off reads no NVIDIA cache, the file is read)
+    // (dev.policy, which pcache_fetch_lock_on and serial_builds_on read: gpu/vk/device_policy.h makes the two of the GPU's
+    // driver and their switches. Here, not Intel's Windows driver: the fetch lock only with RX_VK_PCACHE_FETCH_LOCK=1, the
+    // case lock-users, and the builds not serial)
+    struct {
+        bool pcache_fetch_lock = [] {
+            const char* e = std::getenv("RX_VK_PCACHE_FETCH_LOCK");
+            return e && *e && std::strcmp(e, "0") != 0;
+        }();
+        bool compute_builds_serial = false;
+    } policy;
 } dev;
 VkPipelineCache pcache = nullptr;
+bool pcache_no_save = false;   // (pcache_init sets this in the renderer)
+bool pcache_file_rejected = false;   // (pcache_init: the cache's file was another driver's)
+std::atomic<size_t> pcache_saved_size{0};
 std::string pcache_dir, pcache_path;
+// (vk_draw.cpp's ordinary save, pipeline_cache_save, extracted unmodified after the play caches: the no-save-periodic case. What the
+// builds count towards a save, and the cache's data size last read or written)
+std::atomic<int64_t> pcache_built_since_save{0};
+thread_local bool pcache_save_between = false;   // (vk_draw.cpp: a save run between two serial builds, Intel; not here)
+std::atomic<bool> pcache_save_owed{false};
 std::atomic<int> creates{0}, destroys{0}, merges{0}, compiles{0}, failed_moves{0};
 std::atomic<int> fail_moves{0};   // (the next moves into place that fail)
 FakePipeline the_pipeline;
+std::atomic<int> cache_reads{0}, cache_data_writes{0}, cache_publications{0}, pipeline_calls{0}, temporary_cleanups{0};
+// (vk_draw.cpp's fetch lock, PcacheFetch and PcacheUse, extracted unmodified: on Intel a fetch of a cache's data and the
+// builds with it take turns; off here unless RX_VK_PCACHE_FETCH_LOCK=1, the case lock-users)
+#include "compat/longshot_env.h"
+#include "pcache_fetch_lock.inc"
 
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
+void predicted_use_log() {}   // (vk_draw.cpp: the predicted pipelines play met, after each play file)
 void logf(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -86,17 +104,27 @@ std::set<uint64_t> parse(const uint8_t* p, size_t n) {
     return keys;
 }
 /// (vk_draw.cpp's own checks the header: here a file not starting "FAKE" is another driver's)
-std::vector<uint8_t> pcache_file_read(const std::string& path) {
-    std::vector<uint8_t> data;
+static bool fail_reads = false, fail_cache_create = false;
+struct ReadPart : std::vector<uint8_t> {
+    bool incompatible = false;
+    static size_t cleanup_temporaries(const std::string&) { ++temporary_cleanups; return 0; }
+    bool rejected() const { return incompatible; }
+    bool reset() { clear(); incompatible=false; return true; }
+};
+ReadPart pcache_file_read(const std::string& path) {
+    ++cache_reads;
+    ReadPart data;
+    if (fail_reads) return data;
     if (FILE* f = std::fopen(path.c_str(), "rb")) {
         uint8_t buf[4096];
         for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) data.insert(data.end(), buf, buf + n);
         std::fclose(f);
     }
-    if (data.size() < 4 || std::memcmp(data.data(), "FAKE", 4)) data.clear();
+    if (data.size() < 4 || std::memcmp(data.data(), "FAKE", 4)) { data.clear(); data.incompatible = true; }
     return data;
 }
 VkResult vkCreatePipelineCache(int, const VkPipelineCacheCreateInfo* ci, const void*, VkPipelineCache* out) {
+    if (fail_cache_create) return VK_ERROR_UNKNOWN;
     auto* c = new FakeCache;
     if (ci->initialDataSize) c->keys = parse((const uint8_t*)ci->pInitialData, ci->initialDataSize);
     ++creates;
@@ -112,6 +140,7 @@ VkResult vkGetPipelineCacheData(int, VkPipelineCache c, size_t* n, void* data) {
     const size_t size = 4 + 8 * c->keys.size();
     if (!data) return *n = size, VK_SUCCESS;
     if (*n < size) return VK_ERROR_UNKNOWN;
+    ++cache_data_writes;
     auto* p = (uint8_t*)data;
     std::memcpy(p, "FAKE", 4);
     size_t at = 4;
@@ -145,32 +174,17 @@ std::set<uint64_t> driver;
 std::atomic<uint64_t> block_key{0};   // (a compile of this key waits for release: one under way while a save comes)
 std::atomic<bool> blocked{false}, release{false};
 struct FakeCI {
-    const void* pNext = nullptr;
     unsigned flags = 0;
     uint64_t key = 0;
 };
-std::atomic<int> feedbacks{0};   // (raiders, T21) creates that carried a creation feedback
-bool feedback_valid = true;      // (a driver that fills it in)
 bool has(VkPipelineCache c, uint64_t key) {
     std::lock_guard lk(c->mu);
     return c->keys.count(key) != 0;
 }
 VkResult fake_create(VkPipelineCache c, const FakeCI* ci, VkPipeline* pl) {
+    ++pipeline_calls;
     *pl = (VkPipeline)&driver;   // (not a pipeline: the caller must not take it on failure)
     if (!c) std::abort();
-    if (ci->pNext) {   // (raiders, T21) the feedback: a hit when the cache asked or the driver's own has it, before anything below
-        auto* fi = (const VkPipelineCreationFeedbackCreateInfo*)ci->pNext;
-        if (fi->sType != VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO || fi->pNext) std::abort();   // (the caller's chain kept)
-        bool in_driver;
-        {
-            std::lock_guard lk(driver_mu);
-            in_driver = driver.count(ci->key) != 0;
-        }
-        fi->pPipelineCreationFeedback->flags = feedback_valid ? VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT |
-            (has(c, ci->key) || in_driver ? VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT : 0) : 0;
-        fi->pPipelineCreationFeedback->duration = 2500000;   // (2.5 ms)
-        ++feedbacks;
-    }
     if (ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) {
         if (has(c, ci->key)) return *pl = &the_pipeline, VK_SUCCESS;
         bool in_driver;
@@ -196,16 +210,73 @@ VkResult fake_create(VkPipelineCache c, const FakeCI* ci, VkPipeline* pl) {
     c->keys.insert(ci->key);
     return *pl = &the_pipeline, VK_SUCCESS;
 }
+// (vk_draw.cpp guarded_graphics_held: a build with a cache holds the fetch lock shared for that one build. gap_key: before its
+// ask of the start's cache that build waits, holding nothing, as a build can between two of create_cached's builds)
+std::atomic<uint64_t> gap_key{0};
+std::atomic<bool> in_gap{false}, gap_go{false};
+VkResult fake_create_held(VkPipelineCache c, const FakeCI* ci, VkPipeline* pl) {
+    if (gap_key.load() && ci->key == gap_key.load() && c == pcache) {
+        in_gap = true;
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!gap_go.load() && std::chrono::steady_clock::now() < end) Sleep(1);
+    }
+    PcacheUse use(c);
+    return fake_create(c, ci, pl);
+}
 
-#define MoveFileExA move_into_place
+#ifdef _WIN32
+static BOOL mapped_move(LPCWSTR from, LPCWSTR to, DWORD flags) {
+    ++cache_publications;
+    if (fail_moves.load() > 0) { --fail_moves; ++failed_moves; return FALSE; }
+    return MoveFileExW(from, to, flags);
+}
+#define MoveFileExW mapped_move
+#else
+static int mapped_move(const char* from, const char* to) {
+    ++cache_publications;
+    if (fail_moves.load() > 0) { --fail_moves; ++failed_moves; return -1; }
+    return rename(from, to);
+}
+#define rename mapped_move
+#endif
+#include "pipeline_cache_file.h"
+using mkwvk::PipelineCacheFile;
+#ifdef _WIN32
+#undef MoveFileExW
+#else
+#undef rename
+#endif
+// (the census's counters, gpu/vk/vk_programs.h: counted, not checked here)
+struct { std::atomic<int64_t> play_from_driver{0}, play_from_start{0}, play_compiled{0}; } census;
+thread_local struct { uint8_t made_how = 0; } use_counters;
 #include "pipeline_play_cache.inc"
-#undef MoveFileExA
+#include "precompile_save.h"
+thread_local precompile_save::Outcome pcache_save_outcome;   // (vk_draw.cpp's: what the last save on this thread did)
+void helper_thread_start() {}   // (the background save's thread: no priority or name here)
+#include "pipeline_cache_save.inc"
+
+std::string cache_path(const char*) { return pcache_dir; }
+uint64_t program_cache_stamp() { return 17; }
+bool pipelines_stamp_ok(uint64_t stamp) { return stamp == 17; }
+namespace pcache_stamp {
+struct Dropped { size_t files = 0; uint64_t bytes = 0; bool carried = false; uint64_t main = 0, all = 0, base = 0; };
+Dropped check(const std::string&, uint64_t, bool (*)(uint64_t) = nullptr) { return {}; }
+}
+// (pcache_load_off's inputs: programs loaded before the title, not at their create calls, and no NVIDIA cache limit)
+#include "pcache_load.h"
+#include "nvidia_cache_limit.h"
+bool programs_load_at_create() { return false; }
+nvidia_cache_limit::Limit nvidia_limit() { return {}; }
+// (init's conditional read uses the read-result stub; play writes keep the real mapped-file writer)
+#define PipelineCacheFile ReadPart
+#include "pcache_init.inc"
+#undef PipelineCacheFile
 
 VkResult make(uint64_t key, unsigned flags = 0) {
     FakeCI ci;
     ci.key = key, ci.flags = flags;
     VkPipeline pl = VK_NULL_HANDLE;
-    const VkResult r = create_cached(fake_create, &ci, &pl);
+    const VkResult r = create_cached(pcache_fetch_lock_on() ? fake_create_held : fake_create, &ci, &pl);
     if ((r == VK_SUCCESS) != (pl == &the_pipeline)) std::abort();   // (a failure leaves no pipeline behind)
     return r;
 }
@@ -248,12 +319,57 @@ VkPipelineCache cache_of(std::set<uint64_t> keys) {
     return c;
 }
 
+using CacheFiles = std::map<std::string, std::vector<uint8_t>>;
+CacheFiles cache_files() {
+    CacheFiles files;
+    for (const auto& e : std::filesystem::directory_iterator(pcache_dir)) {
+        std::ifstream in(e.path(), std::ios::binary);
+        files[e.path().filename().string()] = {std::istreambuf_iterator<char>(in), {}};
+    }
+    return files;
+}
+// (pcache_saved_now's forced save is the real pipeline_cache_save, extracted above)
+#include "pcache_saved_now.inc"
+
 int run(const std::string& name) {
-    if (name == "route") {
+    if (name.compare(0, 5, "load-") == 0) {
+        const char* value = std::getenv("RX_VK_PCACHE_LOAD");
+        const bool load_off = value && env_value_off(value);
+        const bool play_off = std::getenv("RX_VK_PLAY_CACHE") && std::atoi(std::getenv("RX_VK_PLAY_CACHE")) == 0;
+        write_file(pcache_path, "FAKE", {1});
+        std::set<uint64_t> imported{1};
+        for (uint32_t i = 1; i <= kPlayFilesKept; ++i) {
+            write_file(play_path(i), "FAKE", {100 + i});
+            imported.insert(100 + i);
+        }
+        const CacheFiles before = cache_files();
+        pcache_init();
+        play_cache_begin();
+        CHECK(make(999) == VK_SUCCESS && compiles == 1);   // (file loading off still makes the required pipeline)
+        play_cache_save();
+        CHECK(temporary_cleanups == 1);   // (routing only: the real temporary-file cleanup is not modelled here)
+        if (load_off) {
+            CHECK(cache_reads == 0 && merges == 0 && cache_data_writes == 0 && cache_publications == 0);
+            CHECK(!play_cache.load() && cache_files() == before);
+            CHECK(keys_of(pcache) == std::set<uint64_t>{999} && pipeline_calls == 1);
+            // (the warm pass's save: the base file left from before is no save of the cache that started empty, so the
+            // prepare record is not written as done)
+            CHECK(!pcache_saved_now() && cache_files() == before);
+        } else {
+            CHECK(cache_reads == 17 && merges == 16);
+            CHECK(cache_data_writes == (play_off ? 1 : 2) && cache_publications == (play_off ? 1 : 2));
+            CHECK(play_seq == (play_off ? 16u : 17u));
+            CHECK((play_cache.load() != nullptr) == !play_off);
+            CHECK(file_keys(pcache_path) == imported);
+            if (play_off) imported.insert(999);
+            CHECK(keys_of(pcache) == imported);
+            CHECK(cache_files().size() == (play_off ? 1u : 2u));
+            CHECK(pcache_saved_now() && file_keys(pcache_path) == keys_of(pcache));
+        }
+    } else if (name == "route") {
         pcache = cache_of({1});   // (1: the start's cache alone has it)
         driver = {2};             // (2: the driver's own cache alone)
         CHECK(make(3) == VK_SUCCESS && has(pcache, 3) && compiles == 1);   // (before play: into the start's cache)
-        CHECK(feedbacks == 0 && play_totals.compiled == 0);   // (raiders, T21: before play, nothing counted)
         play_cache_begin();
         PlayCache* g = play_cache.load();
         CHECK(g && g->cache);
@@ -262,7 +378,7 @@ int run(const std::string& name) {
         CHECK(make(2) == VK_SUCCESS && g->from_driver == 1 && keys_of(g->cache) == std::set<uint64_t>{2});
         CHECK(make(4) == VK_SUCCESS && g->compiled == 1 && compiles == 2 && keys_of(g->cache) == (std::set<uint64_t>{2, 4}));
         CHECK(g->built == 2);
-        // (one the caller already asks without compiling, as a dispatch and the stage libraries do: the same order, no compile)
+        // (one the caller already asks without compiling, as a dispatch does: the same order, no compile)
         constexpr unsigned ask = VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
         CHECK(make(5, ask) == VK_PIPELINE_COMPILE_REQUIRED);   // (nowhere: not compiled)
         CHECK(compiles == 2 && !has(g->cache, 5) && !has(pcache, 5));
@@ -270,8 +386,22 @@ int run(const std::string& name) {
         CHECK(make(6, ask) == VK_SUCCESS && has(g->cache, 6) && !has(pcache, 6));   // (the driver's: into the generation)
         CHECK(make(1, ask) == VK_SUCCESS && g->from_start == 2);   // (the start's cache's: from it)
         CHECK(compiles == 2 && size_of(pcache) == start && keys_of(pcache) == (std::set<uint64_t>{1, 3}));   // (left as it was read)
-        // (raiders, T21) the totals since the start: one compiled in play, two each from the driver's cache and from the start's
-        CHECK(play_totals.compiled == 1 && play_totals.from_driver == 2 && play_totals.from_start == 2 && play_totals.compile_us >= 0);
+        // (a stage library asked without compiling: the start's cache first, where the warm pass put the libraries, so the
+        // driver's own cache is not gone to for it; then the generation; no compile)
+        constexpr unsigned lib = ask | VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+        const int64_t driver0 = g->from_driver.load(), built0 = g->built.load();
+        CHECK(make(7, lib) == VK_PIPELINE_COMPILE_REQUIRED && compiles == 2 && !has(g->cache, 7) && !has(pcache, 7));
+        CHECK(make(1, lib) == VK_SUCCESS && g->from_start == 3 && size_of(pcache) == start);   // (the start's cache's: from it)
+        CHECK(g->from_driver == driver0 && g->built == built0);                             // (and nothing asked of the generation)
+        driver.insert(8);
+        // (one the warm pass did not leave in the start's cache: the driver answers the ask of it and copies it in, in memory)
+        CHECK(make(8, lib) == VK_SUCCESS && g->from_start == 4 && has(pcache, 8) && !has(g->cache, 8));
+        {   // (one the generation alone holds, on a driver with no cache of its own: from the generation)
+            std::lock_guard lk(g->cache->mu);
+            g->cache->keys.insert(9);
+        }
+        CHECK(make(9, lib) == VK_SUCCESS && g->from_driver == driver0 + 1 && !has(pcache, 9));
+        CHECK(compiles == 2 && keys_of(pcache) == (std::set<uint64_t>{1, 3, 8}));
         play_cache_begin();   // (once)
         CHECK(play_cache.load() == g);
     } else if (name == "save") {
@@ -290,7 +420,6 @@ int run(const std::string& name) {
         CHECK(make(12) == VK_SUCCESS);
         play_cache_save();
         CHECK(file_keys(play_path(2)) == std::set<uint64_t>{12} && file_keys(play_path(1)) == (std::set<uint64_t>{10, 11}));
-        CHECK(play_totals.compiled == 3 && play_totals.from_start == 1);   // (raiders, T21: a save keeps the totals)
         CHECK(keys_of(pcache) == std::set<uint64_t>{1});
     } else if (name == "retry") {
         pcache = cache_of({});
@@ -325,28 +454,148 @@ int run(const std::string& name) {
         CHECK(file_keys(play_path(1)) == (std::set<uint64_t>{29, 30}));   // (the compile under way in its generation's file)
         play_cache_save();
         CHECK(file_keys(play_path(2)) == std::set<uint64_t>{31});
+        // (the fetch lock off: the window's close, play_cache_save with a bound, still waits for a build under way as before;
+        // on AMD's Windows driver one takes 5-13 s, and the play file is not given up for it)
+        CHECK(!pcache_fetch_lock_on());
+        blocked = false, release = false, block_key = 32;
+        std::thread maker2([] { make(32); });
+        CHECK(wait_for([] { return blocked.load(); }));
+        CHECK(make(33) == VK_SUCCESS);
+        std::atomic<bool> closed{false};
+        std::thread closer([&] { play_cache_save(100); closed = true; });
+        Sleep(400);
+        CHECK(!closed.load() && !exists(play_path(3)));
+        release = true;
+        maker2.join();
+        closer.join();
+        CHECK(file_keys(play_path(3)) == (std::set<uint64_t>{32, 33}));
+    } else if (name == "lock-users") {
+        // (the fetch lock on, https://github.com/NotRexed/Hookshot/issues/999: a save while a build is between two of
+        // create_cached's builds, counted in the generation and holding no lock. A save that held the lock while it waited for the
+        // generation's users would wait for that build, and the build for the lock, for good: the game frozen at a background save)
+        CHECK(pcache_fetch_lock_on());
+        pcache = cache_of({});
+        play_cache_begin();
+        PlayCache* g = play_cache.load();
+        CHECK(make(1) == VK_SUCCESS && g->built == 1);
+        gap_key = 60;
+        std::atomic<bool> made{false}, saved{false};
+        std::thread maker([&] { made = make(60) == VK_SUCCESS; });
+        CHECK(wait_for([] { return in_gap.load(); }));
+        CHECK(g->users == 1);
+        std::thread saver([&] { play_cache_save(); saved = true; });
+        CHECK(wait_for([&] { return play_cache.load() != g; }));   // (taken away; the save waits for the build in it)
+        Sleep(50);
+        CHECK(!saved.load());
+        CHECK(pcache_fetch_mu.try_lock_shared());   // (and holds no fetch lock meanwhile: the build can go on)
+        pcache_fetch_mu.unlock_shared();
+        gap_go = true;
+        if (!wait_for([&] { return made.load() && saved.load(); })) {
+            std::fprintf(stderr, "FAIL line %d: the save and the build wait for each other\n", __LINE__);
+            std::_Exit(1);
+        }
+        maker.join();
+        saver.join();
+        CHECK(file_keys(play_path(1)) == (std::set<uint64_t>{1, 60}));
+        // (a build stuck in the driver at the window's close, pipeline_cache_close's bounded save: the generation is kept, the
+        // close does not hang; a later save writes it once the build is done)
+        PlayCache* g2 = play_cache.load();
+        block_key = 70;
+        std::thread stuck([] { make(70); });
+        CHECK(wait_for([] { return blocked.load(); }));
+        CHECK(make(71) == VK_SUCCESS && g2->built == 1);   // (another build goes on meanwhile)
+        const auto t0 = std::chrono::steady_clock::now();
+        play_cache_save(300);
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3));
+        CHECK(play_cache.load() != g2 && !exists(play_path(2)));
+        release = true;
+        stuck.join();
+        play_cache_save();
+        CHECK(file_keys(play_path(2)) == (std::set<uint64_t>{70, 71}));
+    } else if (name == "merge-read-failed" || name == "merge-create-failed") {
+        pcache = cache_of({1});
+        write_file(play_path(1), "FAKE", {40});
+        fail_reads = name == "merge-read-failed";
+        fail_cache_create = name == "merge-create-failed";
+        CHECK(play_files_merge() == 0);
+        CHECK(exists(play_path(1)) == (name == "merge-read-failed"));
+        fail_reads = false; fail_cache_create = false;
+        if(name == "merge-create-failed")write_file(play_path(1), "FAKE", {40});
+        CHECK(file_keys(play_path(1)) == std::set<uint64_t>{40});
+        CHECK(play_files_merge() == 1 && has(pcache, 40));
     } else if (name == "merge") {
         pcache = cache_of({1});
-        write_file(at("mkw_vk_pipelines_play_3.bin"), "FAKE", {40});
-        write_file(at("mkw_vk_pipelines_play_7.bin"), "FAKE", {41, 1});
-        write_file(at("mkw_vk_pipelines_play_5.bin"), "OTHR", {42});      // (another driver's: removed)
-        write_file(at("mkw_vk_pipelines_play_.bin"), "FAKE", {43});       // (not a play file's name: left alone)
-        write_file(at("mkw_vk_pipelines_play_x1.bin"), "FAKE", {44});
-        write_file(at("mkw_vk_pipelines_play_9.bin.tmp"), "FAKE", {45});
-        write_file(at("mkw_vk_pipelines_play_1234567890.bin"), "FAKE", {46});
+        write_file(at("longshot_vk_pipelines_play_3.bin"), "FAKE", {40});
+        write_file(at("longshot_vk_pipelines_play_7.bin"), "FAKE", {41, 1});
+        write_file(at("longshot_vk_pipelines_play_5.bin"), "OTHR", {42});      // (another driver's: removed)
+        write_file(at("longshot_vk_pipelines_play_.bin"), "FAKE", {43});       // (not a play file's name: left alone)
+        write_file(at("longshot_vk_pipelines_play_x1.bin"), "FAKE", {44});
+        write_file(at("longshot_vk_pipelines_play_9.bin.tmp"), "FAKE", {45});
+        write_file(at("longshot_vk_pipelines_play_1234567890.bin"), "FAKE", {46});
         write_file(pcache_path, "FAKE", {1});
         CHECK(play_files_merge() == 2);
         CHECK(keys_of(pcache) == (std::set<uint64_t>{1, 40, 41}) && play_seq == 7);
-        CHECK(!exists(at("mkw_vk_pipelines_play_5.bin")) && exists(at("mkw_vk_pipelines_play_.bin")));
-        CHECK(exists(at("mkw_vk_pipelines_play_x1.bin")) && exists(at("mkw_vk_pipelines_play_9.bin.tmp")));
-        CHECK(exists(at("mkw_vk_pipelines_play_1234567890.bin")));
-        CHECK(exists(at("mkw_vk_pipelines_play_3.bin")) && exists(at("mkw_vk_pipelines_play_7.bin")));   // (kept: under 16)
+        CHECK(!exists(at("longshot_vk_pipelines_play_5.bin")) && exists(at("longshot_vk_pipelines_play_.bin")));
+        CHECK(exists(at("longshot_vk_pipelines_play_x1.bin")) && exists(at("longshot_vk_pipelines_play_9.bin.tmp")));
+        CHECK(exists(at("longshot_vk_pipelines_play_1234567890.bin")));
+        CHECK(exists(at("longshot_vk_pipelines_play_3.bin")) && exists(at("longshot_vk_pipelines_play_7.bin")));   // (kept: under 16)
         CHECK(file_keys(pcache_path) == std::set<uint64_t>{1});   // (the start's file as it was)
         play_cache_begin();
         CHECK(make(40) == VK_SUCCESS && play_cache.load()->from_start == 1);   // (merged: from the start's cache)
         CHECK(make(47) == VK_SUCCESS);
         play_cache_save();
         CHECK(file_keys(play_path(8)) == std::set<uint64_t>{47});   // (numbered after the highest read)
+    } else if (name == "no-save") {
+        // (longshot, issue 388: the file not read, pcache_load.h) the play files neither merged nor written into the file, however
+        // many there are; play's generations still taken away at a save, and freed, with nothing written
+        pcache_no_save = true;
+        pcache = cache_of({});
+        write_file(pcache_path, "FAKE", {1, 2, 3});
+        for (uint64_t i = 1; i <= kPlayFilesKept + 2; i++) write_file(play_path((uint32_t)i), "FAKE", {100 + i});
+        CHECK(play_files_merge() == 0);
+        CHECK(keys_of(pcache).empty() && file_keys(pcache_path) == (std::set<uint64_t>{1, 2, 3}));   // (the file as it was)
+        for (uint32_t i = 1; i <= kPlayFilesKept + 2; i++) CHECK(exists(play_path(i)));             // (kept for a start that reads it)
+        play_cache_begin();
+        PlayCache* g = play_cache.load();
+        CHECK(g && make(60) == VK_SUCCESS && g->built == 1);
+        play_cache_save();
+        CHECK(play_cache.load() != g && !exists(play_path(kPlayFilesKept + 3)));   // (taken away, nothing written)
+        CHECK(file_keys(pcache_path) == (std::set<uint64_t>{1, 2, 3}));
+        pcache_no_save = false;
+    } else if (name == "no-save-periodic") {
+        // (longshot, issue 388; PR 416's review) The file not read: the ordinary save, pipeline_cache_save(false) every 300 presents
+        // (vk_replay.cpp), still takes play's generation away and frees it once enough was built, on its thread, with nothing written:
+        // not the file, not a play file. Under its threshold it does nothing, and what is built next goes into the next generation
+        pcache_no_save = true;
+        pcache = cache_of({});
+        write_file(pcache_path, "FAKE", {1, 2, 3});
+        play_cache_begin();
+        PlayCache* g = play_cache.load();
+        CHECK(g && make(60) == VK_SUCCESS && make(61) == VK_SUCCESS && g->built == 2);
+        const int destroyed = destroys.load();
+        pcache_built_since_save = 31;
+        pipeline_cache_save(false);   // (under the threshold: nothing)
+        Sleep(50);
+        CHECK(play_cache.load() == g && destroys == destroyed);
+        pcache_built_since_save = 32;   // (as the builds count it, vk_draw.cpp: enough for a save)
+        pipeline_cache_save(false);
+        CHECK(wait_for([&] { return destroys.load() == destroyed + 1; }));   // (the generation freed on the save's thread)
+        PlayCache* g2 = play_cache.load();
+        CHECK(g2 != g && g2 && g2->cache);
+        CHECK(make(62) == VK_SUCCESS && has(g2->cache, 62) && g2->built == 1);   // (new work goes on, into the next one)
+        pcache_built_since_save = 32;
+        pipeline_cache_save(false);
+        CHECK(wait_for([&] { return destroys.load() == destroyed + 2; }));
+        pipeline_cache_save(true);   // (a forced save, Restart now: after the background one; nothing built since, nothing freed)
+        CHECK(!g->cache && !g2->cache && destroys == destroyed + 2 && play_cache.load()->cache);
+        CHECK(file_keys(pcache_path) == (std::set<uint64_t>{1, 2, 3}));   // (the file as it was)
+        int files = 0;
+        for (const auto& e : std::filesystem::directory_iterator(pcache_dir)) {
+            files++;
+            CHECK(e.path().string() == pcache_path);
+        }
+        CHECK(files == 1);   // (no play file, no temporary file)
+        pcache_no_save = false;
     } else if (name == "compact") {
         pcache = cache_of({1});
         write_file(pcache_path, "FAKE", {1});
@@ -372,16 +621,6 @@ int run(const std::string& name) {
         CHECK(make(50) == VK_SUCCESS && has(pcache, 50));   // (into the one cache, as before)
         play_cache_save();
         CHECK(!exists(play_path(1)));
-        // (raiders, T21) counted all the same, from the creation feedback: compiled, then a hit; asked only, a hit is still one
-        CHECK(play_totals.compiled == 1 && play_totals.compile_us == 2500 && play_totals.hits == 0);
-        CHECK(make(50) == VK_SUCCESS && play_totals.compiled == 1 && play_totals.hits == 1);
-        CHECK(make(51, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) == VK_PIPELINE_COMPILE_REQUIRED &&
-              play_totals.compiled == 1);
-        feedback_valid = false;
-        CHECK(make(52) == VK_SUCCESS && play_totals.unknown == 1 && play_totals.compiled == 1);
-        dev.props.apiVersion = VK_API_VERSION_1_2;   // (no feedback below Vulkan 1.3: not asked for, not counted)
-        const int asked = feedbacks;
-        CHECK(make(53) == VK_SUCCESS && feedbacks == asked && play_totals.compiled == 1 && play_totals.unknown == 1);
     } else {
         CHECK(false);
     }
@@ -392,6 +631,6 @@ int run(const std::string& name) {
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     pcache_dir = std::string(argv[2]) + "/";
-    pcache_path = pcache_dir + "mkw_vk_pipelines.bin";
+    pcache_path = pcache_dir + "longshot_vk_pipelines.bin";
     return run(argv[1]);
 }

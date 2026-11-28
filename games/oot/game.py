@@ -1,8 +1,8 @@
-"""(raiders) The Legend of Zelda: Ocarina of Time (Switch 2): upstream Hookshot's game, with upstream's values, so that
+"""(raiders) The Legend of Zelda: Ocarina of Time (Switch 2): upstream's game (Hookshot's, now Longshot's), with upstream's values, so that
 selecting it changes nothing. Plain data: no imports, read by nx2/game.py."""
 
 ID = "oot"
-TITLE = "Hookshot"   # (the name in the version check's sentences: tests/test_builder_status.py asserts them)
+TITLE = "Longshot"   # (the name in the version check's sentences: tests/test_builder_status.py asserts them)
 PROGRAM_ID = 0x0400486024DEC000   # (readme.md, CONTRIBUTING.md)
 # main's build id (the NSO's first 20 id bytes, lower-case hex) -> display version. The first entry is the pinned one; the
 # check compares its first 8 digits, as nx2/make_game.py's BUILD_ID always has (docs/design.md section 9 has the whole id)
@@ -18,13 +18,17 @@ LANGUAGES = [("en-US", "English (US)"), ("en-GB", "English (UK)"), ("fr", "Frenc
 ROMFS_MIN_FILES = None
 ROMFS_MIN_BYTES = None
 ZS_DICTIONARY = "Pack/ZsDic.pack.zs"   # (T05: a record: the three readers look for this path themselves)
-DATA_DIR = "hookshot"                  # (T16: ~/.local/share/hookshot, host/hos_main.c)
-EXE = "hookshot"
-LIFT_PATCHES = "games.oot.patches"     # (T06: wraps nx2/oot_wide, oot_jitter, oot_occlusion, oot_patches)
+DATA_DIR = "longshot"                  # (T16: ~/.local/share/longshot, host/hos_main.c)
+EXE = "longshot"
+LIFT_PATCHES = "games.oot.patches"     # (T06, T22d: wraps nx2/oot_wide, oot_fov, oot_shadow, oot_shadow_fit, oot_jitter, oot_patches)
 # (T07: RX_VK_SKIP_PROG's default, gpu/vk/vk_draw.cpp: left out while its targets have no view)
 SKIP_PROGRAMS = ("53509044401d78d2",)
-# (T07: (fog, exposure) of gpu/vk/vk_shader.cpp oot_visual(), applied only with RX_VK_OOT_VISUAL=1)
-VISUAL_WORKAROUNDS = (0.08, 1.0)
+# (T07: (fog, exposure) of gpu/vk/vk_shader.cpp oot_visual(), applied only with RX_VK_OOT_VISUAL=1. T22d: Longshot removed it,
+# gpu/vk/switches.def GONE(RX_VK_OOT_VISUAL): a record only)
+VISUAL_WORKAROUNDS = None
 # (T22: the performance data make_game.py copies from work/ when it is there, all optional)
-PERF_FILES = ("hot_funcs.txt", "hot_order.txt", "hookshot_pieces.prof", "hookshot.res")
+# (T22d: Longshot's own list, nx2/make_game.py main; the hot list is staged by hot_list_for, so it is not among them)
+PERF_FILES = ("hot_order.txt", "longshot_pieces.prof", "longshot_vk.profdata", "longshot.res")
+UPSTREAM_REPORTS = True   # (T22d: crash_reports= and perf_reports= in longshot_version.txt, nx2/make_game.py)
+SHIPPED_PROFILES = True   # (T22d: assets/profiles/'s hot list and renderer profile are this game's: make_game.py hot_list_for)
 TIME_HOOKS = None   # (raiders, T22b: Raiders' time log, host/raiders_time.c)

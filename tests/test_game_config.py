@@ -99,7 +99,7 @@ class Fields(unittest.TestCase):
 
     def test_ocarina_keeps_upstreams_values(self):
         oot = game.by_id("oot")
-        self.assertEqual(oot.TITLE, "Hookshot")
+        self.assertEqual(oot.TITLE, "Longshot")   # ((T22d) upstream's name since the rename)
         self.assertEqual((oot.PROGRAM_ID, game.pinned(oot)), (OOT, OOT_BUILD))
         spec = importlib.util.spec_from_file_location("make_game_cfg", ROOT / "nx2" / "make_game.py")
         make_game = importlib.util.module_from_spec(spec)
@@ -110,8 +110,8 @@ class Fields(unittest.TestCase):
 
 class Select(unittest.TestCase):
     def setUp(self):
-        self.saved = os.environ.pop("HOOKSHOT_GAME", None)
-        self.addCleanup(lambda: os.environ.update({"HOOKSHOT_GAME": self.saved}) if self.saved else os.environ.pop("HOOKSHOT_GAME", None))
+        self.saved = os.environ.pop("LONGSHOT_GAME", None)
+        self.addCleanup(lambda: os.environ.update({"LONGSHOT_GAME": self.saved}) if self.saved else os.environ.pop("LONGSHOT_GAME", None))
 
     def test_by_program_id(self):
         with Exefs(RAIDERS) as d:
@@ -125,14 +125,14 @@ class Select(unittest.TestCase):
             game.select(d)
         self.assertEqual(str(e.exception), "program id 0100000000001000 is not a supported game (supported: oot, raiders)")
 
-    def test_hookshot_game_wins(self):
-        os.environ["HOOKSHOT_GAME"] = "oot"
+    def test_longshot_game_wins(self):
+        os.environ["LONGSHOT_GAME"] = "oot"
         with Exefs(RAIDERS) as d:
             self.assertEqual(game.select(d).ID, "oot")
-        os.environ["HOOKSHOT_GAME"] = "nope"
+        os.environ["LONGSHOT_GAME"] = "nope"
         with Exefs(RAIDERS) as d, self.assertRaises(SystemExit) as e:
             game.select(d)
-        self.assertEqual(str(e.exception), "HOOKSHOT_GAME=nope is not a supported game (supported: oot, raiders)")
+        self.assertEqual(str(e.exception), "LONGSHOT_GAME=nope is not a supported game (supported: oot, raiders)")
 
     def test_without_npdm_by_build_else_upstreams_game(self):
         # (upstream's own tests make an exefs of a bare main: it is checked against Ocarina, as before)
@@ -149,9 +149,9 @@ class CheckBuild(unittest.TestCase):
         oot, raiders = game.by_id("oot"), game.by_id("raiders")
         # (Ocarina's are upstream's, byte for byte: tests/test_builder_status.py and the builders read them)
         self.assertEqual(game.check_build(oot, OOT_BUILD + "0" * 24),
-                         (True, "This is the version Hookshot supports (build e0f3ccfa)."))
+                         (True, "This is the version Longshot supports (build e0f3ccfa)."))
         self.assertEqual(game.check_build(oot, "abcdef01" + "0" * 56),
-                         (False, "This is build abcdef01. Hookshot supports build e0f3ccfa."))
+                         (False, "This is build abcdef01. Longshot supports build e0f3ccfa."))
         self.assertEqual(game.check_build(raiders, RAIDERS_BUILD + "0" * 24),
                          (True, "This is the version Raiders Recomp supports (build abb30e2f)."))
         self.assertEqual(game.check_build(raiders, "12345678" + "0" * 56),
@@ -161,12 +161,12 @@ class CheckBuild(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("make_game_check", ROOT / "nx2" / "make_game.py")
         make_game = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(make_game)
-        make_game.check_windows_sdk = make_game.check_cpu = lambda: None   # (the compiler probes: not this test's)
-        saved = os.environ.pop("HOOKSHOT_GAME", None)
+        make_game.check_windows_sdk = make_game.check_cpu = lambda *a: None   # (the compiler probes: not this test's)
+        saved = os.environ.pop("LONGSHOT_GAME", None)
         try:
             for program_id, build, line in ((RAIDERS, RAIDERS_BUILD, "@@check ok This is the version Raiders Recomp supports (build abb30e2f)."),
                                             (RAIDERS, "ffb30e2f" + RAIDERS_BUILD[8:], "@@check bad This is build ffb30e2f. Raiders Recomp supports build abb30e2f."),
-                                            (OOT, OOT_BUILD, "@@check ok This is the version Hookshot supports (build e0f3ccfa).")):
+                                            (OOT, OOT_BUILD, "@@check ok This is the version Longshot supports (build e0f3ccfa).")):
                 with Exefs(program_id, build) as d, tempfile.TemporaryDirectory() as work:
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out):
@@ -179,7 +179,7 @@ class CheckBuild(unittest.TestCase):
                 self.assertIn("@@error program id 0100000000001000 is not a supported game (supported: oot, raiders)", out.getvalue())
         finally:
             if saved:
-                os.environ["HOOKSHOT_GAME"] = saved
+                os.environ["LONGSHOT_GAME"] = saved
 
 
 if __name__ == "__main__":

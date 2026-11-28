@@ -12,7 +12,7 @@ from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = Path(os.environ.get("HOOKSHOT_MISSING_NUP_TEST_SOURCE", ROOT / "nx2/make_game.py"))
+SOURCE = Path(os.environ.get("LONGSHOT_MISSING_NUP_TEST_SOURCE", ROOT / "nx2/make_game.py"))
 # The source override changes only make_game.py; its ordinary, stdlib-only toolchain import stays current.
 sys.path.insert(0, str(ROOT / "third_party/a64-kit/tools"))
 spec = importlib.util.spec_from_file_location("make_game_missing_nup", SOURCE)
@@ -22,19 +22,20 @@ spec.loader.exec_module(make_game)
 
 class MissingNupTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="hookshot-missing-nup-")
+        temporary = tempfile.TemporaryDirectory(prefix="longshot-missing-nup-")
         self.addCleanup(temporary.cleanup)
+        self.addCleanup(getattr(make_game, "release_work", lambda: None))   # (Windows deletes no work folder with its lock open)
         self.root = Path(temporary.name).resolve()
         self.assertEqual(self.root.parent, Path(tempfile.gettempdir()).resolve())
         self.package = self.root / "selected game \u6f22 [1].nup"
         self.out, self.work = self.root / "output", self.root / "work"
         (self.out / "romfs").mkdir(parents=True)
         (self.out / "romfs/asset").write_bytes(b"authored asset")
-        (self.out / ".hookshot_exefs").mkdir()
-        (self.out / ".hookshot_exefs/main").write_bytes(b"authored code sentinel")
+        (self.out / ".longshot_exefs").mkdir()
+        (self.out / ".longshot_exefs/main").write_bytes(b"authored code sentinel")
         (self.out / "user/save").mkdir(parents=True)
         (self.out / "user/save/sentinel").write_bytes(b"authored save sentinel")
-        (self.out / ".hookshot_romfs").write_text("previous authored package\n", encoding="utf-8")
+        (self.out / ".longshot_romfs").write_text("previous authored package\n", encoding="utf-8")
         self.before = self.files()
         self.events = []
 
@@ -62,7 +63,7 @@ class MissingNupTests(unittest.TestCase):
         argv = [str(SOURCE), "--jobs", "1", "--nup", str(self.package), "--out", str(self.out), "--work", str(self.work)]
         output = io.StringIO()
         with contextlib.ExitStack() as stack:
-            for name in ("check_windows_sdk", "check_cpu", "stop_stray_compilers", "drop_stale_objects", "no_throttle"):
+            for name in ("check_windows_sdk", "stop_stray_compilers", "drop_stale_objects", "no_throttle"):
                 stack.enter_context(mock.patch.object(make_game, name))
             stack.enter_context(mock.patch("ctypes.WinDLL", create=True))   # No Windows power-state change.
             blocked = [stack.enter_context(mock.patch.object(make_game.subprocess, "Popen", side_effect=AssertionError("process launched"))),
@@ -124,7 +125,15 @@ class MissingNupTests(unittest.TestCase):
         self.package = self.root / "existing cached game [1].nup"
         self.package.write_bytes(b"authored package sentinel")
         stamp = "unpacked by this builder: %s %d\n" % (self.package.name, self.package.stat().st_size)
-        (self.out / ".hookshot_romfs").write_text(stamp, encoding="utf-8")
+        (self.out / ".longshot_romfs").write_text(stamp, encoding="utf-8")
+        # (the unpacked copy holds what a game's start needs, check_unpacked_romfs: empty authored stand-ins by those names)
+        for names, there in make_game.ROMFS_NEEDED:
+            path = self.out / "romfs" / names[0]
+            if there is os.path.isdir:
+                path.mkdir(parents=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"")
         self.before = self.files()
         code, text = self.invoke()
         self.assertEqual(code, 0, text)

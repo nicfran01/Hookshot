@@ -17,7 +17,7 @@ SPEC.loader.exec_module(tr)
 
 STUB_A = "_ZN2nn3foo10InitializeEv"
 STUB_B = "_ZN2nn3bar3sdk8GetStateEPNS0_5StateE"
-LOG = """[hos host] hookshot 0.0.0
+LOG = """[hos host] longshot 0.0.0
 [hos MainThread] boot: nnMain (0x80001000)
 [hos Main Thread] hostcall nvnDeviceInitialize(0x1000, 0x2000, 0, 0)
 [a64] unimplemented import {a} (lr 0x80002000)
@@ -52,7 +52,7 @@ LOG = """[hos host] hookshot 0.0.0
 [hos] last 2 host calls (oldest first): thread, call(x0, x1, x2, x3) lr
     1234 nvnQueuePresentTexture(0x1100, 0x1400, 0, 0) lr 0x80007000
     1234 nvnQueueSubmitCommands(0x1100, 0x1, 0, 0) lr 0x80007100
-[hos Main Thread] CRASH: exception 0xc0000005 (read 0, guest 0) at hookshot+0x1234
+[hos Main Thread] CRASH: exception 0xc0000005 (read 0, guest 0) at longshot+0x1234
 [hos Main Thread] CRASH: thread Main Thread, sp 0x10000
 [hos Main Thread] CRASH:   x0  0000000000000006  x1  0000000000000000  x2  0000000000000039  x3  00000000010e79f8
 [hos Main Thread] CRASH: [x19+00000] 0000000000000004 00000000010ffe9c 000000000000e634 000000000000e638
@@ -170,11 +170,11 @@ class TraceReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             run = Path(d) / "runs" / "trace1"
             run.mkdir(parents=True)
-            (run / "hookshot_log.txt").write_text(LOG, encoding="utf-8")
+            (run / "longshot_log.txt").write_text(LOG, encoding="utf-8")
             stubs = Path(d) / "stubbed.txt"
             stubs.write_text(STUB_A + "\n", encoding="utf-8")
             out = Path(d) / "out.md"
-            self.assertEqual(tr.main([str(run / "hookshot_log.txt"), "--stubs", str(stubs), "--md", str(out)]), 0)
+            self.assertEqual(tr.main([str(run / "longshot_log.txt"), "--stubs", str(stubs), "--md", str(out)]), 0)
             md = out.read_text(encoding="utf-8")
             self.assertIn("`trace1` (40 lines)", md)
             self.assertGreater(sum(l.startswith("|") for l in md.splitlines()), 20)

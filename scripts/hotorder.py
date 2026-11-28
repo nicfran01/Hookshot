@@ -1,10 +1,10 @@
 """(raiders, T22) The link order from an all-thread sample (HOS_SAMPLE_ALL, scripts/crit.py): every function of the game's
-executable (hookshot.exe, on Linux hookshot) that the sampled threads ran in, hottest first, one a line, for nx2/build.py's
+executable (longshot.exe, on Linux longshot) that the sampled threads ran in, hottest first, one a line, for nx2/build.py's
 work/hot_order.txt (lld's --symbol-ordering-file on Linux, /order on Windows), which packs them together. Nothing in the
 tree wrote that file before: upstream's came with its play profile.
 
 A sample charges, once each, the innermost frame in the executable (the code that ran, or that called out of it: libc, the
-driver) and the innermost lifted function (f_...), as scripts/hotlist.py does. The renderer's threads count too, for the
+driver) and the innermost lifted function (f_...), as scripts/perf.py hotlist does. The renderer's threads count too, for the
 runtime functions they call. Ties go by name, so the same sample gives the same file.
 
     python -I scripts/hotorder.py work/runs/<run>_all.txt <out> [min samples, default 1]
@@ -16,7 +16,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import prof  # noqa: E402
+from profiling import symbols as prof  # noqa: E402  ((T22d) Longshot's symbol readers, where scripts/prof.py's went)
 
 
 def order(lines, game, addrs, names, least=1):
@@ -56,7 +56,7 @@ def main():
     maps = prof.load_symbols()
     game = next((m for m in prof.GAME_MODS if m in maps), None)
     if not game:
-        sys.exit("no hookshot.map (Windows) or hookshot binary (Linux) in %s: set RX_MAPS" % os.environ.get("RX_MAPS", prof.BUILD))
+        sys.exit("no longshot.map (Windows) or longshot binary (Linux) in %s: set RX_MAPS" % os.environ.get("RX_MAPS", prof.BUILD))
     addrs, names = maps[game]
     least = int(sys.argv[3]) if len(sys.argv) > 3 else 1
     with open(sys.argv[1], encoding="utf-8", errors="replace") as f:

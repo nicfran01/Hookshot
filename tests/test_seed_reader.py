@@ -1,4 +1,4 @@
-"""The shaders seed reader (hookshot_shaders.bin, gpu/vk/vk_shader.cpp seed_open) stays inside the file.
+"""The shaders seed reader (longshot_shaders.bin, gpu/vk/vk_shader.cpp seed_open) stays inside the file.
 
 Builds the real seed_open with stand-ins for the control section parser, the code key and the program cache, then reads:
 a valid seed (two stages, two programs); files cut short at every length; stage and program counts larger than the file;
@@ -54,6 +54,7 @@ static uint64_t code_key(const uint8_t* c, const uint8_t* code, uint32_t n) { (v
 static void disk_init() {}
 static bool disk_listing = false;
 static std::unordered_set<uint64_t> seed_keys;
+static bool env_on(const char* n) { const char* v = std::getenv(n); return v && *v && *v != '0'; }   // (RX_VK_SEED_CHECK: seed_keys is filled only then)
 static std::string the_path;
 static std::string seed_path() { return the_path; }
 struct SeedStage {
@@ -135,7 +136,7 @@ int main(int argc, char** argv) {
                                    capture_output=True, text=True)
         if sanitized.returncode:   # (no sanitizer runtime with this compiler: the checks alone)
             subprocess.run(base + ["-D_GLIBCXX_ASSERTIONS"], check=True)
-        r = subprocess.run([str(exe), str(tmp / "hookshot_shaders.bin")], capture_output=True, text=True, timeout=300)
+        r = subprocess.run([str(exe), str(tmp / "longshot_shaders.bin")], capture_output=True, text=True, timeout=300)
         print(r.stdout, end="")
         if r.returncode:
             print(r.stderr[-4000:], end="")

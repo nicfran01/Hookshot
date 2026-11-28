@@ -16,7 +16,7 @@
 # itself and its gyroscope, as in Desktop Mode; the virtual pad stays too (inferred: both then press the game's buttons).
 #
 # Like run.sh, it writes $DECK_ROOT/work/runs/<name>/: env.txt (the switches, read through HOS_ENV_FILE: motion logging
-# and the handheld profile, then the NAME=VALUE words), hookshot_log.txt (what the game printed) and steam_env.txt (the
+# and the handheld profile, then the NAME=VALUE words), longshot_log.txt (what the game printed) and steam_env.txt (the
 # variables Steam sets that decide which controllers SDL sees: whether Steam Input hides the Deck's own controller behind
 # its virtual one). Windowed, with sound; no time limit (quit the game from Steam). scripts/deck/fetch.sh <name> on the
 # Mac brings the folder back (game output: never committed).
@@ -47,7 +47,7 @@ if [ -n "$envfile" ]; then   # (T21)
         extra+=("$line")
     done < "$envfile"
 fi
-exe=$R/work/sa/build/hookshot
+exe=$R/work/sa/build/longshot
 [ -x "$exe" ] || { echo "steam_launch: no standalone build at $exe (scripts/deck/build.sh)" >&2; exit 1; }
 run=$R/work/runs/$name
 case "$userfrom/" in "$run/"*) echo "steam_launch: --user-from cannot be inside the run's own folder (it is emptied first)" >&2; exit 1 ;; esac
@@ -59,7 +59,6 @@ if [ -n "$userfrom" ]; then   # (T21: the run's own copy of a user folder)
 fi
 {
     echo "# scripts/deck/steam_launch.sh $name, $(date -Is)"
-    echo "HOOKSHOT_NO_UPDATE_CHECK=1"
     echo "HOS_HANDHELD=1"
     echo "HOS_MOTION_DEBUG=1"
     for kv in ${extra[@]+"${extra[@]}"} "$@"; do
@@ -79,4 +78,4 @@ if [ "$raw" = 1 ] && [ -n "${SDL_GAMECONTROLLER_IGNORE_DEVICES:-}" ]; then
 fi
 cd "$(dirname "$exe")"
 HOS_ENV_FILE=$run/env.txt exec "$exe" "$R/work/sa/image/image.bin" --romfs "$R/dump/romfs" \
-    --user "$user" > "$run/hookshot_log.txt" 2>&1 < /dev/null
+    --user "$user" > "$run/longshot_log.txt" 2>&1 < /dev/null

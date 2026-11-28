@@ -125,4 +125,4 @@ Two go/no-go gates are therefore built into the roadmap:
 | `04-steam-deck.md` | Deck GPU, memory, shader caching, display, controls, packaging, build host. |
 | `05-roadmap.md` | Milestones with exit criteria and the task order. |
 | `06-handoff-guide.md` | How to drive Opus sessions; prompt template; conventions; blocker reports. |
-| `tasks/T01…T25` | One implementation task per file. |
+| `tasks/T01…T26` | One implementation task per file. |

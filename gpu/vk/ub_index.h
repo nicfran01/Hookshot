@@ -1,4 +1,5 @@
-/* (hookshot) An index of the replay's inline uniform updates (UPDATE_UB, vk_replay.cpp ub_updates) by address.
+/* (raiders, level-lag-and-smear) An index of the replay's inline uniform updates (UPDATE_UB, vk_replay.cpp ub_updates) by
+ * address.
  *
  * Every uniform buffer a draw binds (ub_overlay) and every handle word it reads (ub_read) asks which of the updates
  * still in flight overlap its range. The answer was a walk of the whole list, and the gap cache that saved the walk

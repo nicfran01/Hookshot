@@ -29,8 +29,9 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 LEAF = ROOT / "nx2" / "test_leaf.py"
-# (sha256 of upstream's HARNESS in nx2/test_leaf.py, upstream/main 78e1112, before the POSIX branches)
-UPSTREAM_LEAF_HARNESS = "246f59378b19bcd28cd7a3adbf94d5db432f74997bcbb83d5183e532bc4be29b"
+# (sha256 of upstream's HARNESS in nx2/test_leaf.py, before the POSIX branches: (T22d) longshot/main 8aa5ab87; it was
+# 246f5937... at upstream/main 78e1112)
+UPSTREAM_LEAF_HARNESS = "4f75ee60a6ac8a6514dde3e810ec41ff4d76b6678a8600a13fcdf46e2577d422"
 STATE_SIZE = 808   # (nx2/test_leaf.py STATE: "<32Q4B4xQQ64QQQ")
 LINUX_X64 = sys.platform.startswith("linux") and platform.machine() in ("x86_64", "AMD64")
 
@@ -69,7 +70,7 @@ def branch(text, windows):
 
 def upstream_source(rel):
     try:
-        r = subprocess.run(["git", "-C", str(ROOT), "show", "upstream/main:" + rel], capture_output=True, text=True)
+        r = subprocess.run(["git", "-C", str(ROOT), "show", "longshot/main:" + rel], capture_output=True, text=True)
     except OSError:
         return None
     return r.stdout if r.returncode == 0 else None

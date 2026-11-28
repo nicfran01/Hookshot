@@ -39,7 +39,7 @@ class RomfsCheckTests(unittest.TestCase):
     def test_summary_skips_part_and_dotfiles(self):
         with tempfile.TemporaryDirectory() as romfs:
             tree(romfs, dict(GAME, **{"Effect/c.zs.part": 2048, ".DS_Store": 6148, "Shader/.hidden": 9,
-                                      ".hookshot_marks/e.zs": 4096}))
+                                      ".longshot_marks/e.zs": 4096}))
             self.assertEqual(romfs_check.summary(romfs), (4, 650))
 
     def test_ok(self):
@@ -90,16 +90,16 @@ class RomfsCheckTests(unittest.TestCase):
             romfs = os.path.join(tmp, "romfs")
             tree(romfs, GAME)
             out = io.StringIO()
-            old = os.environ.get("HOOKSHOT_GAME")
-            os.environ["HOOKSHOT_GAME"] = "raiders"
+            old = os.environ.get("LONGSHOT_GAME")
+            os.environ["LONGSHOT_GAME"] = "raiders"
             try:
                 with contextlib.redirect_stdout(out):
                     code = romfs_check.main([romfs])
             finally:
                 if old is None:
-                    os.environ.pop("HOOKSHOT_GAME")
+                    os.environ.pop("LONGSHOT_GAME")
                 else:
-                    os.environ["HOOKSHOT_GAME"] = old
+                    os.environ["LONGSHOT_GAME"] = old
             self.assertEqual(code, 1)
             self.assertIn("4 files (Raiders Recomp expects at least 46000)", out.getvalue())
 

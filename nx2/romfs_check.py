@@ -5,9 +5,9 @@ that is not there; this says so before the build.
     python -I nx2/romfs_check.py <romfs> [--exefs <dir>]
 
 prints the files and GiB found and "ok", or what is missing; exits 1 when short. The game is the one of --exefs (nx2/game.py
-select; HOOKSHOT_GAME too), by default the exefs beside the romfs. A floor of 0 or None is no floor (upstream's game has none).
+select; LONGSHOT_GAME too), by default the exefs beside the romfs. A floor of 0 or None is no floor (upstream's game has none).
 Left out of the count: *.part files (an unfinished copy's leftovers) and dotfiles and dot folders (.DS_Store, the builder's own
-.hookshot_* marks).
+.longshot_* marks).
 
 Standard library only (make_game.py imports it).
 """

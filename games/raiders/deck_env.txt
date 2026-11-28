@@ -1,5 +1,5 @@
-# Splatoon Raiders on a Steam Deck: switches for hookshot_env.txt (copied beside the game by
-# nx2/make_game.py on SteamOS or with --profile deck, only when the folder has no hookshot_env.txt).
+# Splatoon Raiders on a Steam Deck: switches for longshot_env.txt (copied beside the game by
+# nx2/make_game.py on SteamOS or with --profile deck, only when the folder has no longshot_env.txt).
 # NAME=VALUE per line; comment lines start with #. Every setting cites the run that measured it.
 #
 # The game's defaults already fit the Deck's 12.5 GB (RSS + GPU): 7.37 GB at peak in the hub, 4.55 GB of headroom

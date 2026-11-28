@@ -13,6 +13,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,7 +42,7 @@ FINISH = finish_statements(SOURCE.read_text(encoding="utf-8"), str(SOURCE))
 
 class FinishOutputTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix="hookshot-finish-")
+        self.directory = tempfile.TemporaryDirectory(prefix="longshot-finish-")
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         self.addCleanup(self.clear_fixture_readonly_modes)
@@ -49,13 +50,22 @@ class FinishOutputTests(unittest.TestCase):
         self.built = self.work / "sa" / "build"
         self.built.mkdir(parents=True)
         self.out.mkdir()
-        self.source, self.destination = self.built / "hookshot.exe", self.out / "hookshot.exe"
+        self.source, self.destination = self.built / "longshot.exe", self.out / "longshot.exe"
         self.source.write_bytes(b"new synthetic executable")
         self.destination.write_bytes(b"existing synthetic executable")
         (self.work / "sa" / "image").mkdir()
         self.image = self.work / "sa" / "image" / "image.bin"
         self.image.write_bytes(b"new synthetic image")
         (self.out / "image.bin").write_bytes(b"existing synthetic image")
+        # (the vendored code's licences, put in the game folder's licenses/ with the build: authored stand-ins here)
+        self.licences = []
+        for vendor, licence in (("reshade_fx", "LICENSE.md"), ("stb_image", "LICENSE")):
+            (self.root / "tools" / "third_party" / vendor).mkdir(parents=True)
+            for name in (licence, "PROVENANCE.md"):
+                path = self.root / "tools" / "third_party" / vendor / name
+                path.write_bytes(b"synthetic " + (vendor + " " + name).encode("ascii"))
+                self.licences.append(path)
+        self.all_staged = [self.source, *self.licences, self.image]
 
     def clear_fixture_readonly_modes(self):
         # Test-owned temporary files only: production must never unlock destinations or pre-existing .new files.
@@ -66,11 +76,12 @@ class FinishOutputTests(unittest.TestCase):
 
     def finish(self, launcher=False):
         if launcher:
-            (self.root / "HookshotBuilder-Setup.exe").write_bytes(b"new synthetic launcher")
-        with mock.patch.object(make_game, "BESIDE", ["hookshot.exe"]):
+            (self.root / "LongshotBuilder-Setup.exe").write_bytes(b"new synthetic launcher")
+        with mock.patch.object(make_game, "BESIDE", ["longshot.exe"]):
             # Comprehensions use globals. Keep one namespace, as in production, and discover only authored setup files.
             namespace = dict(make_game.__dict__, built=str(self.built), out=str(self.out), work=str(self.work),
-                             ROOT=str(self.root / "tools"), LINUX=False if launcher else make_game.LINUX)
+                             ROOT=str(self.root / "tools"), LINUX=False if launcher else make_game.LINUX,
+                             a=SimpleNamespace(fsr=False, no_fsr=False, update=None, fetch_fsr_runtime=False))
             exec(FINISH, namespace)
 
     def assert_installed_unchanged(self):
@@ -78,7 +89,11 @@ class FinishOutputTests(unittest.TestCase):
         self.assertEqual((self.out / "image.bin").read_bytes(), b"existing synthetic image")
 
     def assert_no_staging_files(self):
-        self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["hookshot.exe", "image.bin"])
+        self.assertEqual(sorted(path.name for path in self.out.iterdir() if path.name != make_game.INSTALLED_NOTE),
+                         ["image.bin", "licenses", "longshot.exe"])
+        self.assertEqual(list(self.out.rglob("*.new")), [])
+        for path in self.licences:
+            self.assertEqual((self.out / "licenses" / path.parent.name / path.name).read_bytes(), path.read_bytes())
 
     def stopped_output(self):
         output = io.StringIO()
@@ -110,7 +125,7 @@ class FinishOutputTests(unittest.TestCase):
 
         with mock.patch.object(make_game.shutil, "copy2", side_effect=observe_copy):
             self.finish()
-        self.assertEqual(copied, [self.source, self.image])
+        self.assertEqual(copied, self.all_staged)
         self.assertEqual(self.destination.read_bytes(), self.source.read_bytes())
         self.assertEqual((self.out / "image.bin").read_bytes(), self.image.read_bytes())
         self.assert_no_staging_files()
@@ -124,7 +139,7 @@ class FinishOutputTests(unittest.TestCase):
         self.assert_no_staging_files()
 
     def test_launcher_stages_all_three_files_before_replacement(self):
-        binary = self.out / "bin" / "hookshot.exe"
+        binary = self.out / "bin" / "longshot.exe"
         binary.parent.mkdir()
         binary.write_bytes(b"existing synthetic game in bin")
         copy = make_game.shutil.copy2
@@ -141,20 +156,20 @@ class FinishOutputTests(unittest.TestCase):
 
         with mock.patch.object(make_game.shutil, "copy2", side_effect=observe_copy):
             self.finish(launcher=True)
-        self.assertEqual(copied, [self.source, self.image, self.root / "HookshotBuilder-Setup.exe"])
+        self.assertEqual(copied, self.all_staged + [self.root / "LongshotBuilder-Setup.exe"])
         self.assertEqual(binary.read_bytes(), self.source.read_bytes())
         self.assertEqual(self.destination.read_bytes(), b"new synthetic launcher")
         self.assertEqual((self.out / "image.bin").read_bytes(), self.image.read_bytes())
         self.assertEqual(list(self.out.rglob("*.new")), [])
 
     def test_partial_launcher_copy_preserves_game_image_and_launcher(self):
-        binary = self.out / "bin" / "hookshot.exe"
+        binary = self.out / "bin" / "longshot.exe"
         binary.parent.mkdir()
         binary.write_bytes(b"existing synthetic game in bin")
         copy = make_game.shutil.copy2
 
         def partial_launcher(source, destination):
-            if Path(source) == self.root / "HookshotBuilder-Setup.exe":
+            if Path(source) == self.root / "LongshotBuilder-Setup.exe":
                 Path(destination).write_bytes(b"partial launcher")
                 raise OSError(errno.ENOSPC, "synthetic disk-full error")
             return copy(source, destination)
@@ -164,9 +179,9 @@ class FinishOutputTests(unittest.TestCase):
                 self.finish(launcher=True)
         self.assert_installed_unchanged()
         self.assertEqual(binary.read_bytes(), b"existing synthetic game in bin")
-        self.assertEqual(binary.with_name("hookshot.exe.new").read_bytes(), self.source.read_bytes())
+        self.assertEqual(binary.with_name("longshot.exe.new").read_bytes(), self.source.read_bytes())
         self.assertEqual((self.out / "image.bin.new").read_bytes(), self.image.read_bytes())
-        self.assertEqual((self.out / "hookshot.exe.new").read_bytes(), b"partial launcher")
+        self.assertEqual((self.out / "longshot.exe.new").read_bytes(), b"partial launcher")
 
     def test_partial_executable_copy_preserves_both_installed_files(self):
         def partial_copy(source, destination):
@@ -177,7 +192,7 @@ class FinishOutputTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.finish()
         self.assert_installed_unchanged()
-        self.assertEqual((self.out / "hookshot.exe.new").read_bytes(), b"incomplete replacement")
+        self.assertEqual((self.out / "longshot.exe.new").read_bytes(), b"incomplete replacement")
         self.assertFalse((self.out / "image.bin.new").exists())
 
     def test_partial_image_copy_preserves_both_installed_files(self):
@@ -194,7 +209,7 @@ class FinishOutputTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.finish()
         self.assert_installed_unchanged()
-        self.assertEqual((self.out / "hookshot.exe.new").read_bytes(), self.source.read_bytes())
+        self.assertEqual((self.out / "longshot.exe.new").read_bytes(), self.source.read_bytes())
         self.assertEqual((self.out / "image.bin.new").read_bytes(), b"incomplete image")
 
     def test_readonly_source_mode_is_preserved_on_success(self):
@@ -205,6 +220,62 @@ class FinishOutputTests(unittest.TestCase):
         self.assertEqual((self.out / "image.bin").read_bytes(), self.image.read_bytes())
         self.assert_no_staging_files()
 
+    def copied_by_finish(self):
+        copy = make_game.shutil.copy2
+        copied = []
+
+        def observe_copy(source, destination):
+            copied.append(Path(source))
+            return copy(source, destination)
+
+        with mock.patch.object(make_game.shutil, "copy2", side_effect=observe_copy):
+            self.finish()
+        return copied
+
+    def test_a_file_the_last_finish_put_there_is_neither_copied_nor_swapped(self):
+        """An update that links the same exe again: the installed one stays (the same file), a leftover .new of it goes;
+        the image, which changed, is staged and swapped as before"""
+        self.assertEqual(self.copied_by_finish(), self.all_staged)
+        self.image.write_bytes(b"newer synthetic image")
+        (self.out / "longshot.exe.new").write_bytes(b"left by a stopped build")
+        before = self.destination.stat()
+        self.assertEqual(self.copied_by_finish(), [self.image])
+        after = self.destination.stat()
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        self.assertEqual(self.destination.read_bytes(), self.source.read_bytes())
+        self.assertEqual((self.out / "image.bin").read_bytes(), b"newer synthetic image")
+        self.assert_no_staging_files()
+        self.assertEqual(self.copied_by_finish(), [])
+
+    def test_identical_bytes_not_from_the_last_finish_are_copied(self):
+        """No note (a folder from before, or one the note did not reach): copied as before, the installed file never read"""
+        self.destination.write_bytes(self.source.read_bytes())
+        self.destination.chmod(stat.S_IMODE(self.source.stat().st_mode))
+        with mock.patch.object(make_game.filecmp, "cmp", side_effect=AssertionError("the installed file was read")):
+            self.assertEqual(self.copied_by_finish(), self.all_staged)
+        (self.out / make_game.INSTALLED_NOTE).write_text("{", encoding="utf-8")
+        self.assertEqual(self.copied_by_finish(), self.all_staged)
+
+    def test_a_changed_build_of_the_same_size_is_copied(self):
+        self.copied_by_finish()
+        self.source.write_bytes(bytes(len(self.source.read_bytes())))
+        self.assertEqual(self.copied_by_finish(), [self.source])
+        self.assertEqual(self.destination.read_bytes(), self.source.read_bytes())
+
+    def test_an_installed_file_replaced_since_is_copied(self):
+        self.copied_by_finish()
+        other = self.out / "other"
+        other.write_bytes(b"another synthetic exec")   # (another file put in its place: another file id, whatever its bytes)
+        os.replace(other, self.destination)
+        self.assertEqual(self.copied_by_finish(), [self.source])
+        self.assertEqual(self.destination.read_bytes(), self.source.read_bytes())
+
+    def test_a_new_mode_is_copied(self):
+        self.copied_by_finish()
+        self.source.chmod(0o700 if os.name != "nt" else stat.S_IREAD)
+        self.assertEqual(self.copied_by_finish(), [self.source])
+        self.assertEqual(stat.S_IMODE(self.destination.stat().st_mode), stat.S_IMODE(self.source.stat().st_mode))
+
     def test_denied_swap_keeps_complete_readonly_staging_file(self):
         self.source.chmod(stat.S_IREAD)
         with mock.patch.object(make_game.os, "replace", side_effect=PermissionError("synthetic denied replacement")):
@@ -212,8 +283,8 @@ class FinishOutputTests(unittest.TestCase):
         self.assertIn("writable", message)
         self.assertNotIn("the game is running", message)
         self.assert_installed_unchanged()
-        self.assertEqual((self.out / "hookshot.exe.new").read_bytes(), self.source.read_bytes())
-        self.assertFalse((self.out / "hookshot.exe.new").stat().st_mode & stat.S_IWRITE)
+        self.assertEqual((self.out / "longshot.exe.new").read_bytes(), self.source.read_bytes())
+        self.assertFalse((self.out / "longshot.exe.new").stat().st_mode & stat.S_IWRITE)
         self.assertEqual((self.out / "image.bin.new").read_bytes(), self.image.read_bytes())
 
     def test_stage_copy_permission_failure_has_actionable_paths(self):
@@ -224,13 +295,13 @@ class FinishOutputTests(unittest.TestCase):
         with mock.patch.object(make_game.shutil, "copy2", side_effect=denied_copy):
             message = self.stopped_output()
         self.assertIn("stage", message)
-        self.assertIn(str(self.out / "hookshot.exe.new"), message)
+        self.assertIn(str(self.out / "longshot.exe.new"), message)
         self.assertIn(str(self.source), message)
         self.assertIn("readable", message)
         self.assertIn("writable", message)
         self.assertIn("No installed files were replaced", message)
         self.assert_installed_unchanged()
-        self.assertEqual((self.out / "hookshot.exe.new").read_bytes(), b"partial staged copy")
+        self.assertEqual((self.out / "longshot.exe.new").read_bytes(), b"partial staged copy")
 
     @unittest.skipUnless(os.name == "nt", "Windows file-sharing contract")
     def test_locked_destination_reports_action_and_retains_staged_build(self):
@@ -250,7 +321,7 @@ class FinishOutputTests(unittest.TestCase):
             self.assertIn(str(self.destination), message)
             self.assertIn(str(self.source), message)
             self.assert_installed_unchanged()
-            self.assertEqual((self.out / "hookshot.exe.new").read_bytes(), self.source.read_bytes())
+            self.assertEqual((self.out / "longshot.exe.new").read_bytes(), self.source.read_bytes())
             self.assertEqual((self.out / "image.bin.new").read_bytes(), self.image.read_bytes())
         finally:
             self.assertTrue(kernel.CloseHandle(handle))
@@ -270,7 +341,7 @@ class FinishOutputTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows read-only staging-file contract")
     def test_readonly_existing_stage_is_not_removed_or_unlocked(self):
-        staged = self.out / "hookshot.exe.new"
+        staged = self.out / "longshot.exe.new"
         staged.write_bytes(b"pre-existing staged content")
         staged.chmod(stat.S_IREAD)
         with mock.patch.object(make_game.os, "chmod", wraps=make_game.os.chmod) as chmod:

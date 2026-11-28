@@ -39,3 +39,4 @@ One file per implementation task, each sized for one Opus session. Order and dep
 | [T23](T23-stability-soak.md) | M7 | Deck | Hour-long soak, GPU hangs, suspend/resume |
 | [T24](T24-packaging.md) | M8 | Mac + Deck | AppImage, launcher, Gaming Mode |
 | [T25](T25-upstream-prs.md) | M8 | Mac | Prepare generic fixes for upstream (Longshot) |
+| [T26](T26-storage-cleanup.md) | M9 | Mac + Deck | **Last task:** remove what development left on the Deck and the Mac; the Deck keeps only what runs the game (added 2026-11-24) |

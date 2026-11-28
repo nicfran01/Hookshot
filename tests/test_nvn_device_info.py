@@ -52,6 +52,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define NV(name) static void n_##name(Ctx *c, void *u_)
 static void die(const char *fmt, ...) { (void)fmt; exit(86); }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
+static int env_on(const char *name) { const char *e = getenv(name); return e && *e && strcmp(e, "0"); }   /* ((T22d) Longshot reads switches through it) */
 @OVERRIDES@
 @TABLE@;
 @FUNCTION@
@@ -106,7 +107,7 @@ def main():
     source = (ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8")
     table = block(source, "static const int devinfo[] = {")
     function = block(source, "NV(nvnDeviceGetInteger)")
-    with tempfile.TemporaryDirectory(prefix="hookshot-devinfo-") as folder:
+    with tempfile.TemporaryDirectory(prefix="longshot-devinfo-") as folder:
         results = {}
         for name, overrides in (("raiders", line), ("none", empty)):
             c = Path(folder) / ("%s.c" % name)

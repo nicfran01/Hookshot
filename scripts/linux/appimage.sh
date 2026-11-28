@@ -1,30 +1,37 @@
 #!/bin/bash
-# The Linux AppImage: Hookshot Builder with everything it needs to build the game on the player's PC. No game data and
-# nothing made from it is in it: the game is built from the player's own copy, as on Windows.
+# The Linux AppImage: Longshot Builder, its Python and Longshot's sources. No game data and nothing made from it is in it:
+# the game is built from the player's own copy, as on Windows. Its build tools (the compiler, the sysroot, FFmpeg, SDL2,
+# the Vulkan headers) are not in it either: they are tools.lock's linux-x64 lines, which the Longshot Launcher installs
+# beside it, or the AppImage itself at its first start (builder/linux/linux_tools.py; docs/dev/reference/releases.md, "tools.lock").
 #
-#   scripts/linux/deps.sh        (first: the compiler, Python, FFmpeg, SDL2, headers into build-linux/deps)
-#   scripts/linux/appimage.sh    -> build-linux/Hookshot-<version>-x86_64.AppImage
+#   scripts/linux/deps.sh        (first: Python, the AppImage packer, into build-linux/deps)
+#   scripts/linux/appimage.sh    -> build-linux/Longshot-<version>-x86_64.AppImage: the Linux builder a release ships, which
+#                                   the Longshot Launcher installs (docs/dev/reference/releases.md)
 # The same image builds the game and, with --play, starts the one it saved.
 #
-# Built on the oldest system it is for (CI: Ubuntu 22.04): the sysroot it carries is that system's C library, so the
-# game it builds runs on glibc 2.35 and newer. work/ (hot_funcs.txt, hot_order.txt, hookshot_pieces.prof,
-# image/chunks.txt: addresses and counts from playing, no game code) is carried along when it is there.
+# The tools this build itself uses (clang for the native helpers, the sysroot for the check below) are tools.lock's, installed
+# into build-linux/tools ($TOOLS) by scripts/tools.py install, as the builder installs them.
+# work/ (hot_funcs.txt, hot_order.txt, longshot_pieces.prof, image/chunks.txt: addresses and counts from playing, no game
+# code; a developer's own hot list and renderer profile, used in place of the committed assets/profiles/ ones) is carried
+# along when it is there. assets/ carries the committed ones (assets/profiles/: the hot list, whose functions every player's
+# build compiles at -O2, nx2/make_game.py hot_list_for, and the renderer's play profile). No Vulkan back end is built here:
+# every player's build compiles it from the sources carried below, for that PC's CPU and with the renderer's play profile,
+# with or without DLSS and FSR 4 (one way to build it).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 B=$ROOT/build-linux
 DEPS=${DEPS:-$B/deps}
 APPDIR=$B/AppDir
-VERSION=${HOOKSHOT_VERSION:-$(git describe --tags --always --match "v[0-9]*" 2>/dev/null || echo dev)}
-export EMSDK=$DEPS/emsdk RX_CPM=$DEPS/cpm
+# (a release's tag, or the nightly's name nightly-<count>-<commit>, from the release workflow; a build of a checkout is named by git
+# describe --long, which is on no channel: the launcher installs only released versions, docs/dev/reference/releases.md)
+VERSION=${LONGSHOT_VERSION:-$(git describe --tags --long --always --match "v[0-9]*" 2>/dev/null || echo dev)}
 PY=$DEPS/python/bin/python3
-
-# ---- the Vulkan back end, built here once (it needs no game) ----
-VKW=$B/vk-work
-rm -rf "$VKW/sa/build/hookshot_vk.so"
-OOT_WORK=$VKW RX_MARCH=x86-64-v3 RX_VK_ONLY=1 RX_RELEASE=1 "$PY" -I nx2/build.py --standalone --jobs "${JOBS:-$(nproc)}"
-VK=$VKW/sa/build/hookshot_vk.so
-[ -f "$VK" ] || { echo "hookshot_vk.so was not built"; exit 1; }
+# ---- the build tools, tools.lock's linux-x64 lines, at their places under $TOOLS (as in an installed builder) ----
+TOOLS=${TOOLS:-$B/tools}
+"$PY" -I scripts/tools.py install "$TOOLS" --system linux-x64 --cache "${TOOLS_CACHE:-$B/tools-cache}"
+export EMSDK=$TOOLS/usr/lib/longshot/emsdk RX_CPM=$TOOLS/usr/share/longshot/cpm
+S=$TOOLS/usr/lib/longshot/sysroot
 
 # ---- the tools' native helpers, built now: the AppImage is read-only. a64emit with its C++ runtime inside (the one this system
 # builds with is newer than older systems have), and the stamp build_emit.py checks, so it is not built again ----
@@ -36,88 +43,84 @@ E=third_party/a64-kit/lift
 "$PY" -I -c "import sys; sys.path.insert(0, 'nx2'); import zbic; zbic.lib()"
 
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR/usr/share/hookshot" "$APPDIR/usr/lib/hookshot"
-T=$APPDIR/usr/share/hookshot
-L=$APPDIR/usr/lib/hookshot
+mkdir -p "$APPDIR/usr/share/longshot"
+T=$APPDIR/usr/share/longshot
 
 # ---- the tools (the sources the player's build compiles, and the scripts) ----
-cp -a nx2 host scripts LICENSE readme.md assets "$T/"
+cp -a nx2 host scripts LICENSE README.md assets tools.lock "$T/"
 printf '%s
 ' "$VERSION" > "$T/VERSION"   # (no git history in here: nx2/version.py reads the release name from it)
 mkdir -p "$T/builder" "$T/gpu/render" "$T/gpu/vk" "$T/third_party"
 cp -a builder/linux "$T/builder/"
 cp -a gpu/render/*.h "$T/gpu/render/"
-# (every gpu/vk header the host's sources include: v2.0.6 shipped without oot_cheat_items.h and no Linux build finished, issue 990.
+# (every gpu/vk header the host's sources include: one left out and no Linux build finishes.
 # tests/test_appimage_headers.py checks that this covers what host/ includes)
-for h in $(grep -rhoE 'gpu/vk/[A-Za-z0-9_]+[.]h' host | sort -u); do if [ -f "$h" ]; then cp -a "$h" "$T/gpu/vk/"; fi; done
+for h in $(grep -rhoE 'gpu/vk/[A-Za-z0-9_/]+[.]h' host | sort -u); do if [ -f "$h" ]; then mkdir -p "$T/$(dirname "$h")" && cp -a "$h" "$T/$h"; fi; done
+# (RenHDrum's C header: host/rumble_renhdrum.c, which every player's build compiles, includes it)
+mkdir -p "$T/third_party/renhdrum/include"
+cp third_party/renhdrum/include/renhdrum.h "$T/third_party/renhdrum/include/"
 cp -a third_party/opus "$T/third_party/"
+# (RenHDrum, which some controllers' vibration plays through (host/rumble_renhdrum.c): renhdrum.so, built by the workflow
+# (scripts/renhdrum.py build --target linux) and named by RENHDRUM_SO; a player's build puts it beside the game. Without it
+# every controller keeps its motors or its own HD rumble)
+if [ -n "${RENHDRUM_SO:-}" ]; then
+    mkdir -p "$T/licenses/renhdrum"
+    cp "$RENHDRUM_SO" "$T/third_party/renhdrum/renhdrum.so"
+    cp third_party/renhdrum/LICENSE-MIT third_party/renhdrum/LICENSE-APACHE third_party/renhdrum/NOTICE \
+       third_party/renhdrum/PROVENANCE.md "$T/licenses/renhdrum/"
+    cp third_party/opus/COPYING "$T/licenses/renhdrum/opus-COPYING"   # (libopus, built into it since RenHDrum 0.5)
+fi
 cp -a third_party/kenney_input "$T/third_party/"
-# (NVIDIA DLSS, when ticked in the builder: scripts/ngx_sdk.py and the Vulkan back end's sources, compiled with HOOKSHOT_NGX_SDK)
-mkdir -p "$T/scripts"
-cp scripts/ngx_sdk.py "$T/scripts/"
+cp -a third_party/kenney_input_keyboard "$T/third_party/"
+# (the Vulkan back end's sources, which every player's build compiles (nx2/build.py); for NVIDIA DLSS when ticked in the
+# builder, with LONGSHOT_NGX_SDK from scripts/fetch.py dlss, which scripts/ above carries. assets/ above carries its play
+# profile and the hot list, assets/profiles/)
 cp -a gpu/vk gpu/compat gpu/third_party "$T/gpu/"
 cp -a third_party/imgui third_party/zstd third_party/fonts "$T/third_party/"
+cp -a third_party/reshade_fx third_party/stb_image "$T/third_party/"
+# (AMD FSR 4, when chosen: AMD's MIT FSR API headers, which the player's Vulkan back end builds with (make_game.py --fsr,
+# nx2/build.py). AMD's runtime is not among them: on Linux the player's own amd_fidelityfx_upscaler_vk.so, the readme)
+cp -a third_party/fidelityfx "$T/third_party/"
 mkdir -p "$T/third_party/zbic" "$T/third_party/a64-kit"
-cp -a third_party/zbic/zbic.so third_party/zbic/LICENSE third_party/zbic/PROVENANCE.md "$T/third_party/zbic/"
+# (zbic's single-file zstd too: the player's Vulkan back end builds zstd.c and includes zstd.h)
+cp -a third_party/zbic/zbic.so third_party/zbic/zstd.c third_party/zbic/zstd.h third_party/zbic/zstd_errors.h \
+      third_party/zbic/LICENSE third_party/zbic/PROVENANCE.md "$T/third_party/zbic/"
 cp -a third_party/a64-kit/* "$T/third_party/a64-kit/"
 rm -f "$T/third_party/a64-kit/tools/lld-link.exe"
 if [ -d work ]; then
     mkdir -p "$T/work/image"
-    for f in hot_funcs.txt hot_order.txt hookshot_pieces.prof; do [ -f "work/$f" ] && cp "work/$f" "$T/work/"; done
+    for f in hot_funcs.txt hot_order.txt longshot_pieces.prof longshot_vk.profdata; do [ -f "work/$f" ] && cp "work/$f" "$T/work/"; done
     [ -f work/image/chunks.txt ] && cp work/image/chunks.txt "$T/work/image/"
 fi
-# (the pipeline state list, assets/pipeline_states.bin.xz, came with assets/ above, and is required: without it a new install's
-# first field load is drawn white for seconds while its pipelines compile; v2.0.8 to v2.0.14 shipped none.
-# scripts/linux/check_player_build.sh reads it back from the image)
-[ -f "$T/assets/pipeline_states.bin.xz" ] || { echo "assets/pipeline_states.bin.xz is missing: a release ships it (docs/development.md, \"The pipeline state list\")"; exit 1; }
+# (the pipeline state list's sources, assets/pipeline_states/, came with assets/ above, and are required: nx2/make_game.py merges
+# them beside the game, and without them a new install's first field load is drawn white for seconds while its pipelines
+# compile. scripts/linux/check_player_build.sh reads them back from the image)
+[ -n "$(find "$T/assets/pipeline_states" -name "*.bin.xz" 2>/dev/null)" ] || { echo "assets/pipeline_states/ holds no pipeline state list: a release ships them (docs/dev/reference/pipeline-states.md)"; exit 1; }
 find "$T" -name __pycache__ -prune -exec rm -rf {} +
 
-# ---- what it builds with ----
+# ---- what it starts with: its Python (the tools' download, nx2/make_game.py) ----
 cp -a "$DEPS/python" "$APPDIR/usr/python"
-cp "$DEPS/tk/libtcl9tk9.0.so" "$DEPS/tk/libXft.so.2" "$DEPS/tk/libXrender.so.1" "$APPDIR/usr/python/lib/"
-mkdir -p "$L/emsdk"
-cp -a "$DEPS/emsdk/upstream" "$L/emsdk/"
-cp -a "$DEPS/ffmpeg" "$L/ffmpeg"
-cp "$VK" "$L/hookshot_vk.so"
-cp "$DEPS/sdl2/libSDL2-2.0.so.0" "$L/libSDL2-2.0.so.0"
-for d in "$DEPS"/cpm/*/*; do
-    mkdir -p "$T/cpm/${d#"$DEPS/cpm/"}"
-    cp -a "$d/include" "$T/cpm/${d#"$DEPS/cpm/"}/"
-done
-cp -a "$DEPS/licenses" "$T/licenses"   # (LLVM, FFmpeg, dav1d, SDL2: what this AppImage carries besides Hookshot)
-# ---- the licences of the third-party parts compiled into hookshot_vk.so (tests/test_appimage_licenses.py) ----
-mkdir -p "$T/licenses/imgui" "$T/licenses/zstd" "$T/licenses/libertinus"
+# ---- the licences of the third-party parts compiled into longshot_vk.so (tests/test_appimage_licenses.py) ----
+mkdir -p "$T/licenses/imgui" "$T/licenses/zstd" "$T/licenses/libertinus" "$T/licenses/fidelityfx" "$T/licenses/fidelityfx-sdk"
 cp third_party/imgui/LICENSE.txt third_party/imgui/PROVENANCE.md "$T/licenses/imgui/"
 cp third_party/zstd/LICENSE third_party/zstd/PROVENANCE.md "$T/licenses/zstd/"
 cp third_party/fonts/libertinus/OFL.txt third_party/fonts/PROVENANCE.md "$T/licenses/libertinus/"
+cp third_party/fidelityfx/LICENSE.md third_party/fidelityfx/PROVENANCE.md "$T/licenses/fidelityfx/"   # (with AMD FSR 4)
+# (AMD's FidelityFX SDK shaders, compiled into gpu/vk/shaders' FSR 3.1 headers that every build has: scripts/shaders.py fsr3)
+cp third_party/fidelityfx-sdk/LICENSE.txt third_party/fidelityfx-sdk/PROVENANCE.md "$T/licenses/fidelityfx-sdk/"
+mkdir -p "$T/licenses/reshade_fx" "$T/licenses/stb_image"
+cp third_party/reshade_fx/LICENSE.md third_party/reshade_fx/PROVENANCE.md "$T/licenses/reshade_fx/"
+cp third_party/stb_image/LICENSE third_party/stb_image/PROVENANCE.md "$T/licenses/stb_image/"
 # ---- end of the licences ----
 
-# the sysroot: this system's C library (headers, start files, the libraries to link against) and GCC's runtime pieces
-S=$L/sysroot
-mkdir -p "$S/usr/lib/x86_64-linux-gnu" "$S/usr/lib/gcc/x86_64-linux-gnu" "$S/lib64"
-ln -s usr/lib "$S/lib"
-cp -a /usr/include "$S/usr/"
-rm -rf "$S/usr/include/c++" "$S/usr/include/x86_64-linux-gnu/c++" "$S/usr/include/llvm"* "$S/usr/include/clang"*
-M=/usr/lib/x86_64-linux-gnu
-for f in crt1.o crti.o crtn.o Scrt1.o rcrt1.o libc.so libc.so.6 libc_nonshared.a libm.so libm.so.6 libm.a libmvec.so libmvec.so.1 \
-         libmvec.a libpthread.so.0 libpthread.a libdl.so.2 libdl.a librt.so.1 librt.a libutil.a libgcc_s.so.1 ld-linux-x86-64.so.2; do
-    # System aliases can have absolute targets (e.g. libmvec.so). Carry their bytes;
-    # update parts refuse absolute-target symlinks, and must not use the host's library.
-    [ -e "$M/$f" ] && cp -aL "$M/$f" "$S/usr/lib/x86_64-linux-gnu/" || true
-done
-cp -aL /lib64/ld-linux-x86-64.so.2 "$S/lib64/"
-GCC=$(ls -d /usr/lib/gcc/x86_64-linux-gnu/*/ | sort -V | tail -1)
-GV=$(basename "$GCC")
-G=$S/usr/lib/gcc/x86_64-linux-gnu/$GV
-mkdir -p "$G" "$S/usr/include/c++" "$S/usr/include/x86_64-linux-gnu/c++"
-cp -aL "/usr/include/c++/$GV" "$S/usr/include/c++/"
-cp -aL "/usr/include/x86_64-linux-gnu/c++/$GV" "$S/usr/include/x86_64-linux-gnu/c++/"
-for f in crtbegin.o crtbeginS.o crtbeginT.o crtend.o crtendS.o libgcc.a libgcc_eh.a libgcc_s.so libstdc++.a libstdc++fs.a libstdc++exp.a; do
-    [ -e "$GCC/$f" ] && cp -aL "$GCC/$f" "$G/" || true
-done
-# (libgcc_s.so is a linker script naming /lib/x86_64-linux-gnu/libgcc_s.so.1: found in the sysroot through lib -> usr/lib)
+# ---- the third-party code's objects, compiled here with the build tools every player's build uses (tools.lock's clang,
+# sysroot and CPM headers), so a player's build links them instead of compiling them: Eden's shader recompiler, sirit, Dear
+# ImGui, zstd, libopus. Their sources are in the image too (above); nothing of the game's, and none of the renderer's own
+# files, which every build compiles. A build whose keys differ (another compiler, other headers, another CPU level) compiles
+# them as before (nx2/third_party_objects.py); scripts/linux/check_player_build.sh checks that a player's build finds them all ----
+LONGSHOT_SYSROOT=$S "$PY" -I -B nx2/third_party_objects.py make "$T/third_party_objects" --jobs "$(nproc)"
 
-# ---- check: the bundled compiler builds and links a program against the sysroot, and it runs ----
+# ---- check: tools.lock's compiler builds and links a program against its sysroot, and it runs ----
 cat > "$B/t.c" <<'EOF'
 #include <pthread.h>
 #include <stdio.h>
@@ -125,7 +128,7 @@ cat > "$B/t.c" <<'EOF'
 static void *f(void *p) { return p; }
 int main(void) { pthread_t t; pthread_create(&t, 0, f, 0); pthread_join(t, 0); printf("ok %g\n", sqrt(2.0)); return 0; }
 EOF
-"$L/emsdk/upstream/bin/clang" --sysroot="$S" -fuse-ld=lld -O2 -march=x86-64-v3 "$B/t.c" -o "$B/t" -lpthread -lm
+"$EMSDK/upstream/bin/clang" --sysroot="$S" -fuse-ld=lld -O2 -march=x86-64-v3 "$B/t.c" -o "$B/t" -lpthread -lm
 "$B/t"
 cat > "$B/t.cpp" <<'EOF'
 #include <algorithm>
@@ -134,26 +137,22 @@ cat > "$B/t.cpp" <<'EOF'
 #include <string>
 extern "C" int t_cpp(int v) { return (int)std::format("{}", v).size(); }
 EOF
-"$L/emsdk/upstream/bin/clang++" --sysroot="$S" -fuse-ld=lld -std=c++20 -O2 -march=x86-64-v3 -shared -fPIC -static-libstdc++ -static-libgcc \
+"$EMSDK/upstream/bin/clang++" --sysroot="$S" -fuse-ld=lld -std=c++20 -O2 -march=x86-64-v3 -shared -fPIC -static-libstdc++ -static-libgcc \
     "$B/t.cpp" -o "$B/t.so" -ldl -lpthread -lm
 
 # ---- the AppDir's own files ----
 cp builder/linux/AppRun "$APPDIR/AppRun"
-cp builder/linux/hookshot-builder.desktop "$APPDIR/"
-# (RecompLauncher reads this from inside the AppImage, at /recomplauncher.json)
+cp builder/linux/longshot-builder.desktop "$APPDIR/"
+# (RecompLauncher reads this from inside the AppImage, at /recomplauncher.json: docs/dev/reference/releases.md, "Update channels".
+# It ships as it is: RecompLauncher builds the game again whenever the release it installed changes)
 cp recomplauncher.json "$APPDIR/recomplauncher.json"
-cp assets/hookshot.png "$APPDIR/hookshot.png"
+cp assets/longshot.png "$APPDIR/longshot.png"
 mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"
-cp assets/hookshot.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/hookshot.png"
+cp assets/longshot.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/longshot.png"
 
-# (the update list, beside AppRun and not inside a hashed part: hookshot-linux.txt names each part's checksum)
-# (the parts are served from the linux-parts release of the repository this is built in, where
-# scripts/linux/publish_parts.sh uploads them: without --base the list named NotRexed/Hookshot's release, which a fork's
-# CI does not upload to, so a fork's update list named parts that were not there)
-python3 scripts/linux/make_parts.py "$APPDIR" "$VERSION" "$B/parts" \
-    --base "https://github.com/${GITHUB_REPOSITORY:-NotRexed/Hookshot}/releases/download/linux-parts"
-
-OUT=$B/Hookshot-$VERSION-x86_64.AppImage
+# (no update information: players get the Longshot Launcher, which installs this AppImage from a release and checks it
+# against the release's signed SHA256SUMS; on its own it is a way to try a build on this PC)
+OUT=$B/Longshot-$VERSION-x86_64.AppImage
 rm -f "$OUT"
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$DEPS/appimagetool" --runtime-file "$DEPS/runtime-x86_64" --comp zstd "$APPDIR" "$OUT"
 echo "$OUT: $(du -h "$OUT" | cut -f1)"

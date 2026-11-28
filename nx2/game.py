@@ -1,13 +1,17 @@
 """(raiders) The per-game configuration: which game a dump is, and the data the tools take from it (games/<id>/game.py).
 
-    select(exefs=None)            the game: HOOKSHOT_GAME=<id> when set; else the one whose PROGRAM_ID is exefs/main.npdm's;
+    select(exefs=None)            the game: LONGSHOT_GAME=<id> when set; else the one whose PROGRAM_ID is exefs/main.npdm's;
                                   with no program id to read (no main.npdm), the one whose BUILDS has main's build id, else
                                   upstream's game (oot, as before there was a choice). An unknown id stops with SystemExit.
     check_build(cfg, build_id)    (ok, the sentence the version check says)
     by_id(id), all_ids()          a game's config; every game's id
-    patches(cfg)                  the game's lift-time patches (its LIFT_PATCHES, games/<id>/patches.py): install(L, img),
-                                  supported(meta, standalone), edit_c(gen, stats, supported, whole); hooks that do nothing
-                                  when it has none
+    patches(cfg)                  the game's lift-time patches (its LIFT_PATCHES, games/<id>/patches.py): install(L, img,
+                                  main_build), supported(meta, standalone), touches(text), mentioned_addresses(), TEXT_EDITS;
+                                  hooks that do nothing when it has none
+    use(cfg)                      (T22d) the lift's game from here on, in LONGSHOT_GAME too, so its worker processes (new ones
+                                  where there is no fork) see the same game
+    touches(text), mentioned_addresses()   (T22d) the used game's (else upstream's game's): what Longshot's lift asks of
+                                  the patches before it knows the game (nx2/lift.py, fastfp.set_patched, local_regs.install)
     program_id(exefs)             main.npdm's program id, None without one
 
 Standard library only (make_game.py and the game-free tests import it): the npdm reader is nx2/npdm.py, not dump.py.
@@ -50,8 +54,10 @@ def by_id(game_id):
 
 class _NoPatches:
     """A game with LIFT_PATCHES None: the hooks, doing nothing"""
+    TEXT_EDITS = False
+
     @staticmethod
-    def install(L, img):
+    def install(L, img, main_build=""):
         pass
 
     @staticmethod
@@ -59,20 +65,26 @@ class _NoPatches:
         return False
 
     @staticmethod
-    def edit_c(gen, stats, supported, whole):
-        pass
+    def touches(text):
+        return False
+
+    @staticmethod
+    def mentioned_addresses():
+        return set()
 
 
 def patches(cfg):
-    """cfg.LIFT_PATCHES ("games.<id>.patches", a module under the repository) loaded by path, once; the do-nothing hooks for None"""
+    """cfg.LIFT_PATCHES ("games.<id>.patches": games/<id>/patches.py) loaded by path, once; the do-nothing hooks for None"""
     name = getattr(cfg, "LIFT_PATCHES", None)
     if not name:
         return _NoPatches
     if name not in _loaded:
         parts = name.split(".")
-        if parts[0] != "games" or not all(p.isidentifier() for p in parts):
-            raise SystemExit("LIFT_PATCHES %r is not a module under games/" % name)
-        path = os.path.join(os.path.dirname(GAMES), *parts) + ".py"
+        # ((T22d) games.<id>.patches only: the file named outright, as the lift key's rule for a module path made at run
+        # time would otherwise hash every lift module whole, comments too: nx2/make_game.py PY_MADE)
+        if len(parts) != 3 or parts[0] != "games" or parts[2] != "patches" or not all(p.isidentifier() for p in parts):
+            raise SystemExit("LIFT_PATCHES %r is not a module games.<id>.patches" % name)
+        path = os.path.join(GAMES, parts[1], "patches.py")
         if not os.path.isfile(path):
             raise SystemExit("LIFT_PATCHES %r: no %s" % (name, path))
         spec = importlib.util.spec_from_file_location("_".join(parts), path)
@@ -107,10 +119,10 @@ def _matches(cfg, main_build_id):
 
 def select(exefs=None):
     """The game config for this exefs (see the docstring at the top)"""
-    forced = os.environ.get("HOOKSHOT_GAME")
+    forced = os.environ.get("LONGSHOT_GAME")
     if forced:
         if forced not in all_ids():
-            raise _unsupported("HOOKSHOT_GAME=%s" % forced)
+            raise _unsupported("LONGSHOT_GAME=%s" % forced)
         return by_id(forced)
     if exefs:
         pid = program_id(exefs)
@@ -137,3 +149,24 @@ def check_build(cfg, main_build_id):
     if _matches(cfg, main_build_id):
         return True, "This is the version %s supports (build %s)." % (cfg.TITLE, main_build_id[:8])
     return False, "This is build %s. %s supports build %s." % (main_build_id[:8], cfg.TITLE, pinned(cfg)[:8])
+
+
+def use(cfg):
+    """(T22d) cfg is the lift's game: LONGSHOT_GAME set to it, so select() gives it here and in the processes started from
+    here (the lift's file jobs). Returns its patches"""
+    os.environ["LONGSHOT_GAME"] = cfg.ID
+    return patches(cfg)
+
+
+def _used_patches():
+    return patches(select())
+
+
+def touches(text):
+    """(T22d) the used game's patches.touches (nx2/guest_locals.py install's touched)"""
+    return _used_patches().touches(text)
+
+
+def mentioned_addresses():
+    """(T22d) the used game's patches.mentioned_addresses (nx2/fastfp.py set_patched, guest_locals.py keep_mentioned)"""
+    return _used_patches().mentioned_addresses()

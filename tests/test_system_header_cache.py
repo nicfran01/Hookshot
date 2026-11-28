@@ -20,7 +20,7 @@ RUN_ALL_ARGS = ["--cc", "clang"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'third_party/a64-kit/tools'))
-SOURCE = Path(os.environ.get('HOOKSHOT_HEADER_CACHE_SOURCE', ROOT / 'nx2/make_game.py'))
+SOURCE = Path(os.environ.get('LONGSHOT_HEADER_CACHE_SOURCE', ROOT / 'nx2/make_game.py'))
 spec = importlib.util.spec_from_file_location('make_game_header_cache', SOURCE)
 make_game = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(make_game)
@@ -31,7 +31,7 @@ COMPILER = None
 class HeaderCacheTests(unittest.TestCase):
     def setUp(self):
         self.assertIsNotNone(COMPILER, 'Pass an explicit --cc compiler supporting -M')
-        self.temporary = tempfile.TemporaryDirectory(prefix='hookshot-headers-')
+        self.temporary = tempfile.TemporaryDirectory(prefix='longshot-headers-')
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
         self.addCleanup(self.check_boundary)
@@ -49,7 +49,7 @@ class HeaderCacheTests(unittest.TestCase):
         self.assertTrue(all(p.resolve().is_relative_to(self.root) for p in self.root.rglob('*')))
 
     def install(self, tag, extra_header=None):
-        tools = self.root / 'versions' / tag / 'HookshotBuilder/tools'
+        tools = self.root / 'versions' / tag / 'LongshotBuilder/tools'
         include = tools / 'include'
         include.mkdir(parents=True)
         for name in ('stdio.h', 'stdlib.h', 'windows.h'):
@@ -175,6 +175,42 @@ class HeaderCacheTests(unittest.TestCase):
         self.check(second)
         self.assertFalse(self.cache_bytes())
         self.assertEqual(len(self.removed), 2)
+
+    def test_header_bytes_change_invalidates_objects(self):
+        tools = self.install('version one')
+        self.check(tools)
+        self.cache()
+        (tools / 'include' / 'windows.h').write_text('#define CHANGED 1\n', encoding='ascii')
+        self.check(tools)
+        self.assertFalse(self.cache_bytes())
+        self.assertEqual(len(self.removed), 2)
+
+    def test_install_moved_out_of_versions_keeps_cached_bytes(self):
+        # (the stamp names no folder: a builder moved anywhere, or a new tools.lock with the same compiler and headers)
+        first = self.install('version one')
+        moved = self.root / 'elsewhere' / 'tools'
+        shutil.copytree(first, moved)
+        self.check(first)
+        self.cache()
+        before = self.cache_bytes()
+        self.check(moved)
+        self.assertEqual(self.cache_bytes(), before)
+        self.assertFalse(self.removed)
+
+    def test_path_stamp_of_an_earlier_builder_keeps_cached_bytes(self):
+        # (a work folder an earlier builder noted by the headers' paths relative to its tools: reused, the note written anew)
+        import hashlib
+        tools = self.install('version one')
+        self.version = 'authored clang version 1'
+        rel = sorted('<tools>/include/' + n for n in ('stdio.h', 'stdlib.h', 'windows.h'))
+        old = hashlib.sha1('\n'.join([self.version] + rel).encode()).hexdigest()
+        (self.work / 'system_headers.txt').write_text(old + '\n')
+        self.cache()
+        before = self.cache_bytes()
+        self.check(tools)
+        self.assertEqual(self.cache_bytes(), before)
+        self.assertFalse(self.removed)
+        self.assertNotEqual((self.work / 'system_headers.txt').read_text().strip(), old)
 
     def test_failed_dependency_probe_preserves_objects(self):
         tools = self.install('version one')

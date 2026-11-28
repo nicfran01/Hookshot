@@ -14,14 +14,19 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from menu_model_fixture import menu_text  # noqa: E402
+
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 # (the shape of the lifted function, build e0f3ccfa: the call that reaches the block, the block's head; the block's
-# backward goto carries the interrupt poll (nx2/poll.py), and a --no-polls build has it bare: both shapes are patched)
+# backward goto carries the interrupt poll (nx2/poll.py), and a lift by hand with nx2/lift.py --no-polls has it bare: both shapes are patched)
 LIFTED = '''#include "a64.h"
 void f_80b1e140(Ctx *A64_NOESC c);
 void f_80b1e140(Ctx *__restrict A64_NOESC c) {
@@ -34,16 +39,6 @@ void f_80b1e9f0(Ctx *__restrict A64_NOESC c) {
 }
 '''
 LIFTED_NO_POLLS = LIFTED.replace(oot_patches.TEXT_OLD_POLLED, oot_patches.TEXT_OLD)
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def check(cond, what):
@@ -80,7 +75,7 @@ def main():
 
     vi = (ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
-    menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+    menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
     option = replay[replay.index("t.option = "):]
     option = option[:option.index("};") + 2]
     check("id == 5 ? opts.text_speed" in option, "the host cannot see the menu's row (option 5)")
@@ -93,7 +88,9 @@ def main():
 #include <stdlib.h>
 #include <string.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
-typedef struct { uint64_t vreg[32][2]; } Ctx;
+typedef struct { uint64_t x[32]; uint64_t vreg[32][2]; } Ctx;
+static uint64_t pane_seen;   /* (the text size hook: host/oot_text_size.c, given the LetterAnimControl) */
+static void hos_oot_text_pane(Ctx *c, uint64_t anim) { (void)c; pane_seen = anim; }
 static inline void a64_vset64(uint64_t *d, uint64_t v) { d[0] = v; d[1] = 0; }
 volatile float hos_text_scale = 1.0f;
 ''' + block(vi, "static float text_scale(") + r'''
@@ -101,6 +98,7 @@ static float step(Ctx *c, float dt) {
     uint32_t u;
     memcpy(&u, &dt, 4);
     c->vreg[0][0] = 0xabcd000000000000ull | u, c->vreg[0][1] = 7;
+    c->x[19] = 0x1234;
 ''' + snippet + r'''    float r;
     memcpy(&r, c->vreg[0], 4);
     return r;
@@ -115,6 +113,7 @@ int main(void) {
     CHECK(step(&c, 0.5f) == 0.5f && c.vreg[0][1] == 7 && c.vreg[0][0] >> 48 == 0xabcd);   /* Normal: the register untouched */
     hos_text_scale = text_scale(NULL, 2);
     CHECK(step(&c, 0.5f) == 2.0f && c.vreg[0][1] == 0);
+    CHECK(pane_seen == 0x1234);   /* the text size hook gets x19 */
     printf("PASS: text speed only scales the letters' clock when asked\n");
     return 0;
 }

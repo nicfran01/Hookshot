@@ -130,7 +130,7 @@ def main():
     spec.loader.exec_module(standalone)
     check({"imp_" + n for n in names} <= standalone.implemented(), "nx2/standalone.py finds them, so the lift hooks them")
 
-    with tempfile.TemporaryDirectory(prefix="hookshot-offline-") as folder:
+    with tempfile.TemporaryDirectory(prefix="longshot-offline-") as folder:
         folder = Path(folder)
         (folder / "hos.h").write_text(HOS_H, encoding="utf-8")
         (folder / "windows.h").write_text(WINDOWS_H, encoding="utf-8")

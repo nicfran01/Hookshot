@@ -1,11 +1,11 @@
-"""(raiders) What a run of the game called that the runtime does not have, from its log (hookshot_log.txt): a Markdown
+"""(raiders) What a run of the game called that the runtime does not have, from its log (longshot_log.txt): a Markdown
 report for the offline-stub and NVN tasks (docs/plans/tasks/T09-trace-report.md).
 
     python -I scripts/trace_report.py <log> [<log> ...] [--stubs work/standalone_stubbed.txt] [--md out.md]
 
 Sections: (1) generated OS stubs called, (2) NVN procs called without an implementation, (3) NVN procs called with one,
 (4) services opened by name, (5) queues and event waits, (6) the last 20 runtime lines, (7) read-back candidates called.
-Each log is one column of the tables, named after its folder (work/runs/<name>/hookshot_log.txt -> <name>).
+Each log is one column of the tables, named after its folder (work/runs/<name>/longshot_log.txt -> <name>).
 
 It parses the fixed prefixes the runtime prints, and nothing else:
   [a64] unimplemented import <sym> (lr <x>)                      third_party/a64-kit/rt/a64_rt.c a64_unimplemented
@@ -409,12 +409,12 @@ def merge(old, block):
 
 def label_of(path):
     parent = os.path.basename(os.path.dirname(os.path.abspath(path)))
-    return parent if os.path.basename(path) == "hookshot_log.txt" and parent else os.path.basename(path)
+    return parent if os.path.basename(path) == "longshot_log.txt" and parent else os.path.basename(path)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("logs", nargs="+", help="hookshot_log.txt files")
+    ap.add_argument("logs", nargs="+", help="longshot_log.txt files")
     ap.add_argument("--stubs", help="the stubbed imports, one per line (default: work/standalone_stubbed.txt if present)")
     ap.add_argument("--md", help="write (or update) this Markdown file instead of printing")
     a = ap.parse_args(argv)

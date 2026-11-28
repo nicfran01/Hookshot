@@ -23,6 +23,8 @@ static void au_lock(void) { CHECK(lock_depth++ == 0); }
 static void au_unlock(void) { CHECK(--lock_depth == 0); }
 static const char *fixture_getenv(const char *name) { (void)name; return NULL; }
 #define getenv fixture_getenv
+static int env_on(const char *name) { (void)name; return 0; }   /* (host/hos_env.c's: every switch unset) */
+static uint64_t split_bq_epoch;                                    /* (host/nn_audio.c's, beside its lock) */
 static uint64_t event_key;
 static void hos_system_event_init(uint64_t key, int autoclear) { (void)autoclear; event_key = key; }
 
@@ -110,16 +112,11 @@ static void add_biquad_at(int i) {
     CHECK(c->x[0] == 0);
 }
 
-/* A bypassed effect (disabled, or a biquad whose parameter is off, or aux) leaves the buffers bit for bit. */
+/* A bypassed effect (disabled, or a biquad whose parameter is off) leaves the buffers bit for bit. */
 static void bypass(void) {
     reset();
     add_delay_at(0, 100000000, 2);
     add_biquad_at(1);
-    Ctx *c = call();
-    c->x[0] = CONFIG, c->x[1] = obj(2), c->x[2] = MIX0;
-    imp__ZN2nn5audio6AddAuxEPNS0_19AudioRendererConfigEPNS0_7AuxTypeEPNS0_10SubMixTypeEPvS7_m(c);
-    enable(imp__ZN2nn5audio13SetAuxEnabledEPNS0_7AuxTypeEb, 2, 1);
-    CHECK(ask(imp__ZN2nn5audio12IsAuxEnabledEPKNS0_7AuxTypeE, 2) == 1);
     const int8_t id[2] = {0, 1};
     map(imp__ZN2nn5audio26SetBiquadFilterInputOutputEPNS0_16BiquadFilterTypeEPKaS4_i, 1, id, id, 2);
     biquad_param(1, 0, 0.5f, 0.1f, 0.0f, 0.2f, 0.0f);   /* (parameter off) */
@@ -221,42 +218,7 @@ static void reverb_slots(void) {
     c = call();
     c->x[0] = CONFIG, c->x[1] = obj(20), c->x[2] = 0x3000, c->x[3] = 0x100, c->x[4] = MIX0, c->x[5] = 2;
     ADD_REVERB(c);
-    CHECK(c->x[0] == 0 && reverbs[3].used && reverbs[3].seq > reverbs[15].seq);
-}
-
-/* The splitter destination's biquad: queued until the update, then on what goes to that destination only. */
-static void splitter_biquad(void) {
-    reset();
-    splitters[0].used = 1, splitters[0].dests = 2, splitters[0].channels = 1;
-    put_handle(SPLIT, K_SPLITTER, 0);
-    uint8_t p[24] = {0};
-    p[0] = 1;
-    const float v[5] = {0.25f, 0.0f, 0.0f, 0.0f, 0.0f};
-    memcpy(p + 4, v, sizeof v);
-    memcpy(GP(PARAM), p, sizeof p);
-    Ctx *c = call();
-    c->x[0] = SPLIT, c->x[1] = 1, c->x[2] = MIX0, c->x[3] = 0, c->x[4] = PARAM;
-    imp__ZN2nn5audio32SetSplitterBiquadFilterParameterEPNS0_12SplitterTypeEiPNS0_10SubMixTypeEiRKNS0_22TBiquadFilterParameterIfEE(c);
-    CHECK(!splitters[0].bq_on[1][0] && ncmds == 1);
-    commit();
-    CHECK(splitters[0].bq_on[1][0] && !splitters[0].bq_on[0][0] && splitters[0].bq_b[1][0][0] == 0.25f);
-    Voice voice = {0};
-    voice.channels = 1;
-    static float out[MAX_CH][FRAME];
-    for (int i = 0; i < FRAME; i++) out[0][i] = (float)i;
-    float (*result)[FRAME];
-    split_filter(&splitters[0], 0, &voice, out, &result);
-    CHECK(result == out);   /* (destination 0: no filter, the voice's samples as they are) */
-    split_filter(&splitters[0], 1, &voice, out, &result);
-    CHECK(result != out);
-    for (int i = 0; i < FRAME; i++) CHECK(result[0][i] == 0.25f * (float)i && out[0][i] == (float)i);
-    /* the game's reset (all zero) turns it off */
-    memset(GP(PARAM), 0, 24);
-    c = call();
-    c->x[0] = SPLIT, c->x[1] = 1, c->x[2] = MIX0, c->x[3] = 0, c->x[4] = PARAM;
-    imp__ZN2nn5audio32SetSplitterBiquadFilterParameterEPNS0_12SplitterTypeEiPNS0_10SubMixTypeEiRKNS0_22TBiquadFilterParameterIfEE(c);
-    commit();
-    CHECK(!splitters[0].bq_on[1][0]);
+    CHECK(c->x[0] == 0 && reverbs[3].used && reverbs[3].order > reverbs[15].order);
 }
 
 /* A released mix leaves the game's object empty (the game asks whether it is acquired before acquiring it again), and
@@ -287,6 +249,16 @@ static void device(void) {
     c->x[0] = 0x700;
     imp__ZN2nn5audio36AcquireAudioOutputDeviceNotificationEPNS_2os11SystemEventE(c);
     CHECK(event_key == 0x700);
+    /* (the effects' "removable" answers: the game removes an effect only on yes) */
+    c = call();
+    imp__ZN2nn5audio16IsDelayRemovableEPKNS0_9DelayTypeE(c);
+    CHECK(c->x[0] == 1);
+    c = call();
+    imp__ZN2nn5audio21IsCompressorRemovableEPKNS0_14CompressorTypeE(c);
+    CHECK(c->x[0] == 1);
+    c = call();
+    imp__ZN2nn5audio18IsCaptureRemovableEPKNS0_11CaptureTypeE(c);
+    CHECK(c->x[0] == 1);
 }
 
 int main(void) {
@@ -294,10 +266,9 @@ int main(void) {
     delay_echo();
     order();
     reverb_slots();
-    splitter_biquad();
     mix_release();
     device();
     reset();
-    puts("audio effects: bypass, delay echo, effect order, reverb removal, splitter biquad, mix release, device answers: ok");
+    puts("audio effects: bypass, delay echo, effect order, reverb removal, mix release, device and removable answers: ok");
     return 0;
 }

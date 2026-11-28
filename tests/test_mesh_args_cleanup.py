@@ -10,12 +10,12 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("allocation_failure", "allocation_failure_outputs", "null_mapping",
-         "zero_address", "success_reuse")
+         "zero_address", "success_reuse", "take_ranges")
 
 
 def actual_initializer(source):
     start = source.index("constexpr uint32_t kMeshArgs =")
-    first = source.index("{", source.index("bool mesh_args_ready()", start))
+    first = source.index("{", source.index("uint32_t mesh_args_take(uint32_t n)", start))
     depth, at = 1, first + 1
     while depth:
         if source[at] == "{":
@@ -40,7 +40,7 @@ def main():
     flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
     env = dict(os.environ)
     env["PATH"] = str(Path(cxx).parent) + os.pathsep + env.get("PATH", "")
-    with tempfile.TemporaryDirectory(prefix="hookshot-mesh-args-") as folder:
+    with tempfile.TemporaryDirectory(prefix="longshot-mesh-args-") as folder:
         tmp = Path(folder)
         (tmp / "mesh_args_actual.inc").write_text(actual + "\n", encoding="utf-8")
         exe = tmp / ("mesh_args.exe" if os.name == "nt" else "mesh_args")

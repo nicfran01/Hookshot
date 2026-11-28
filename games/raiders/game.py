@@ -18,13 +18,21 @@ ROMFS_MIN_FILES = 46_000             # (T05: the base game has 46,338, not count
 ROMFS_MIN_BYTES = 13_559_000_000     # (T05: it has 13,627,981,317 bytes, 12.69 GiB: this is 0.5% below)
 ZS_DICTIONARY = None                 # (T05: no Pack/ZsDic.pack.zs. A record: the three readers look for the file)
 DATA_DIR = "raiders-recomp"          # (T16: ~/.local/share/raiders-recomp)
-EXE = "hookshot"                     # (upstream's name until M8, T24)
+EXE = "longshot"                     # (upstream's name until M8, T24; Hookshot's before T22d)
 LIFT_PATCHES = "games.raiders.patches"   # (T06: its hooks do nothing until a patch is needed)
 # (RX_VK_SKIP_PROG's default, gpu/vk/raiders_skip.h, which the renderer reads: the draw that hangs the Deck's GPU while a
 # level loads, docs/plans/reports/gpu-hang-level-load.md. RX_VK_SKIP_PROG set replaces it; =- leaves out nothing)
 SKIP_PROGRAMS = ("cffdbb02c4dfbd39",)
 VISUAL_WORKAROUNDS = None            # (T07: off)
-PERF_FILES = ("hot_funcs.txt", "hot_order.txt", "raiders_pieces.prof")   # (T22: looked for in work/, all optional)
+# (T22: looked for in work/, all optional. T22d: the renderer's own profile, longshot_vk.profdata, is the renderer's name for a
+# recording of this checkout's play; the hot list, work/hot_funcs.txt, is staged by make_game.py hot_list_for)
+PERF_FILES = ("hot_order.txt", "raiders_pieces.prof", "longshot_vk.profdata")
+# (T22d) Not the play profiles the repository ships (assets/profiles/: Ocarina's hot list and renderer profile). Raiders'
+# stay in the work folder (05-roadmap.md open question 3)
+SHIPPED_PROFILES = False
+# (T22d, offline) No address of Longshot's crash and performance report servers in the game folder (nx2/make_game.py); the
+# runtime's own gates keep the crash window's Report and the performance statistics off for this game
+UPSTREAM_REPORTS = False
 # (T22b) Where host/raiders_time.c reads Raiders' game time (HOS_RAIDERS_TIME_LOG), for the build named: the clock reads in
 # sead's framework frame and in the module system's update (the same numbers are in the C file: tests/test_raiders_time.py)
 TIME_HOOKS = {"build": "abb30e2fb1cdf3bf618a0da346b6e4274ea1e4f5", "framework_clock_lr": 0x831d77a4,

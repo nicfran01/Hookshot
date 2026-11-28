@@ -8,9 +8,10 @@
        -> sub mixes in dependency order (sub mix volume, then to their destination)
        -> the final mix (volume) -> the device sink (its channel map: 5.1 as it is to a 5.1 device, else down to stereo)
        -> waveOut
-   and signals the renderer event the game's audio thread waits on. Effects run on their mix's buffers before it is
-   mixed on, in the order they were added: I3DL2 reverb, delay and the biquad filter effect are processed; aux effects
-   pass through; other types are accepted and left out (dry signal). (raiders, T18: delay, biquad, aux state, removal) Played sample counts and released wave buffers go back to the game as on hardware.
+   and signals the renderer event the game's audio thread waits on. I3DL2 reverb is processed locally; Aux effects
+   exchange planar PCM32 with the game's CPU effect workers. (raiders, T18) Delay and the biquad filter effect are
+   processed too, in the mix's effect order. Other effects remain incomplete.
+   Played sample counts and released wave buffers go back to the game as on hardware.
    The game's parameter changes take effect together at RequestUpdateAudioRenderer, and volume changes ramp over a
    frame, as the console's renderer does them (see "parameter updates").
    HOS_AUDIO_DUMP=<file.wav>: also write what is played (checking without speakers); HOS_AUDIO=0: silence;
@@ -34,8 +35,19 @@
 #else
 #include "hos_sdl.h"
 #endif
-#include "hos_paths.h"   /* (the game folder: hookshot_options.ini, au_menu_output) */
+#include "options_path.h"   /* (longshot_options.ini, au_menu_output) */
+#include "audio_output_devices.h"
+#include "audio_source.h"   /* (the sounds' classes, for the controller speaker: host/audio_source.c) */
+#include "pad_speaker.h"    /* (the DualSense's speaker: the classes the player sends there) */
+#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
+#include "../gpu/vk/compat/longshot_env.h"
+#endif
 
+void hos_audio_source_load_async(void);                   /* (audio_source.c) read the player's archives on a worker */
+int hos_audio_source_ready(void);
+int hos_audio_source_of(uint64_t data, uint32_t *crc);    /* a wave buffer's asset: its class, -1 when it starts none */
+int hos_audio_source_trace(void);
+const char *hos_audio_source_name(int cls);
 void hos_system_event_init(uint64_t key, int autoclear);
 void hos_system_event_signal(uint64_t key);
 
@@ -51,11 +63,11 @@ void hos_system_event_signal(uint64_t key);
 #define MAX_WB 32            /* queued wave buffers per voice */
 #define MAX_REL 128
 
-enum { K_VOICE = 1, K_MIX, K_SPLITTER, K_SINK, K_POOL, K_EFFECT, K_CONFIG, K_DELAY, K_BIQUAD, K_AUX };   /* ((raiders) the last 3) */
+enum { K_VOICE = 1, K_MIX, K_SPLITTER, K_SINK, K_POOL, K_EFFECT, K_CONFIG, K_AUX, K_DELAY, K_BIQUAD };   /* ((raiders, T18) the last 2) */
 enum { FMT_INVALID, FMT_PCM8, FMT_PCM16, FMT_PCM24, FMT_PCM32, FMT_FLOAT, FMT_ADPCM };
 enum { PLAY_STARTED, PLAY_STOPPED, PLAY_PAUSED };
 enum { DEST_NONE, DEST_MIX, DEST_SPLITTER };
-typedef struct { uint64_t buffer, size; int32_t start, end; int loop; uint64_t context; } WB;
+typedef struct { uint64_t buffer, size; int32_t start, end; int loop; uint64_t context; int source; } WB;
 
 typedef struct {
     int used, released, final_mix, buffers;    /* (released: by the game, until the next update applies it) */
@@ -71,9 +83,9 @@ typedef struct {
     int dest_mix[MAX_SPLIT_DESTS];
     float vol[MAX_SPLIT_DESTS][MAX_CH][MAX_BUF];
     float ramp[MAX_SPLIT_DESTS][MAX_CH][MAX_BUF];   /* the volumes the last frame ended with */
-    /* (raiders, T18) each destination's two biquad filters (SetSplitterBiquadFilterParameter), on what goes to it */
     int bq_on[MAX_SPLIT_DESTS][2];
-    float bq_b[MAX_SPLIT_DESTS][2][3], bq_a[MAX_SPLIT_DESTS][2][2], bq_z[MAX_SPLIT_DESTS][2][MAX_CH][2];
+    float bq_b[MAX_SPLIT_DESTS][2][3], bq_a[MAX_SPLIT_DESTS][2][2];
+    uint64_t bq_epoch[MAX_SPLIT_DESTS][2];
 } Splitter;
 
 typedef struct {
@@ -99,7 +111,11 @@ typedef struct {
     int16_t yn1, yn2;                          /* ADPCM history (mono) */
     int bq_on[2];                              /* the voice's two biquad filters (BiquadFilterParameter, Q14) */
     float bq_b[2][3], bq_a[2][2], bq_z[2][MAX_CH][2];
+    /* Each source keeps its own history on each splitter route. Filtering one route must not change another's input. */
+    float split_bq_z[MAX_SPLIT_DESTS][2][MAX_CH][2];
+    uint64_t split_bq_epoch[MAX_SPLIT_DESTS][2];
     int dropped;
+    int source;                                /* the class of the sound it plays (audio_source.h: 0 none), for the controller speaker */
 } Voice;
 
 static CRITICAL_SECTION lock;
@@ -107,6 +123,7 @@ static int lock_ready;
 static Voice voices[MAX_VOICES];
 static Mix mixes[MAX_MIXES];
 static Splitter splitters[MAX_SPLITTERS];
+static uint64_t split_bq_epoch;
 static int sink_mix = -1, sink_n;
 static float lim_in = 1.0f, lim_out = 1.0f, lim_threshold = 1.0f, lim_env = 1.0f;   /* the light limiter */
 static int lim_enabled;
@@ -122,7 +139,7 @@ static void put_handle(uint64_t obj, int kind, int index) {
     if (obj) G64(obj) = (uint64_t)AU_MAGIC << 32 | (uint64_t)kind << 24 | (uint32_t)index;
 }
 static int au_trace = -1;   /* HOS_AUDIO_TRACE=1: the graph setup calls */
-#define AUT(...) do { if (au_trace < 0) au_trace = getenv("HOS_AUDIO_TRACE") != NULL; if (au_trace) hos_log(__VA_ARGS__); } while (0)
+#define AUT(...) do { if (au_trace < 0) au_trace = env_on("HOS_AUDIO_TRACE"); if (au_trace) hos_log(__VA_ARGS__); } while (0)
 static int get_handle(uint64_t obj, int kind) {
     if (!obj) return -1;
     const uint64_t h = G64(obj);
@@ -175,7 +192,15 @@ static WB read_wb(uint64_t p) {
     w.end = (int32_t)G32(p + 0x14);
     w.loop = *(uint8_t *)GP(p + 0x18);
     w.context = G64(p + 0x20);
+    w.source = -1;
     return w;
+}
+
+/* (longshot) a wave buffer whose data (and ADPCM context) lie in guest memory: the mixer reads them for as long as the
+   voice plays, and a size from the game's data walked its reads past the guest window, into the host's memory (into the
+   sound) or a fault in the mixer */
+static int wb_in_guest(const WB *w) {
+    return hos_guest_range(w->buffer, w->size) && (!w->context || hos_guest_range(w->context, 6));
 }
 
 /* one source frame (all channels) of the voice's current wave buffer at sample frame s; 0 when out of range */
@@ -255,6 +280,7 @@ static int next_source_frame(Voice *v) {
         const WB w = v->wbc[0];
         if (!v->started_wb) {
             v->pos = w.start;
+            if (w.source >= 0) v->source = w.source;
             v->started_wb = 1;
             if (v->format == FMT_ADPCM) {
                 adpcm_seek(v, &w);
@@ -294,6 +320,7 @@ static int next_source_frame(Voice *v) {
 #define REV_LINE 4096               /* each late line, at most ~85 ms */
 typedef struct {
     int used, mix, enabled, n;
+    uint64_t order;
     int8_t in[MAX_CH], out[MAX_CH];
     float room, room_hf, refl, reverb, hf_ratio, diffusion, density, hf_ref, dry;   /* (mB for the gains) */
     int64_t decay_ns, refl_delay_ns, late_delay_ns;
@@ -302,14 +329,14 @@ typedef struct {
     float line[4][REV_LINE];
     int pos[4], len[4];
     float lp[4];                    /* damping filter states */
-    unsigned seq;                   /* ((raiders) the order it was added in: see effects_frame) */
-    uint64_t buffer;                /* ((raiders) the game's work buffer, given back by the remove) */
+    uint64_t buffer;                /* ((raiders, T18) the game's work buffer, given back by the remove) */
 } Reverb;
 static Reverb reverbs[MAX_EFFECTS];
+static uint64_t effect_order;
 static float mb_gain(float mb) { return powf(10.0f, mb / 2000.0f); }
 static void reverb_frame(Reverb *rv, Mix *m) {
     static int off = -1;
-    if (off < 0) off = getenv("HOS_AUDIO_NO_REVERB") != NULL;
+    if (off < 0) off = env_on("HOS_AUDIO_NO_REVERB");
     if (off || !rv->enabled || rv->n <= 0) return;
     static const int base_len[4] = {1559, 1617, 1491, 1422};
     const float density = rv->density > 0 ? rv->density / 100.0f : 1.0f;
@@ -328,7 +355,7 @@ static void reverb_frame(Reverb *rv, Mix *m) {
     const float refl = rv->refl > -10000 ? mb_gain(rv->refl) : 0.0f;
     const float late = rv->reverb > -10000 ? mb_gain(rv->reverb) : 0.0f;
     const float dry = rv->dry;
-    /* (hookshot) the game's delays are any 64-bit TimeSpan: clamped as doubles, before they become ints, and from both
+    /* (longshot) the game's delays are any 64-bit TimeSpan: clamped as doubles, before they become ints, and from both
        sides (a negative late delay read before the line) */
     const double pre_f = (double)rv->refl_delay_ns * RATE / 1e9, late_f = (double)rv->late_delay_ns * RATE / 1e9;
     const int pre_d = pre_f > 0 ? (pre_f < REV_PRE / 2 - 1 ? (int)pre_f : REV_PRE / 2 - 1) : 0;
@@ -375,6 +402,90 @@ static void reverb_frame(Reverb *rv, Mix *m) {
         }
     }
 }
+/* ---- Aux: the game supplies the processing, the renderer exchanges complete planar frames --------------------
+   An enabled Aux REPLACES its output with the return signal. Passing its input through instead makes an effect
+   send audible as another dry source. Each sample is an int32 in PCM16 units (1.0 in our mixer is 32768).
+   All access is under the audio lock. The two guest allocations reserve 128 bytes before their sample data;
+   cursor/count bookkeeping lives here because both the renderer and SDK operations are implemented by this HLE.
+   Never replay old return data on underrun, and never enqueue part of a multichannel frame on send overflow. */
+typedef struct {
+    int32_t *data;
+    int capacity, read, write, count;
+} AuxRing;
+typedef struct {
+    int used, released, mix, enabled, active_enabled, n, active_n, sample_count;
+    int8_t in[MAX_BUF], out[MAX_BUF], active_in[MAX_BUF], active_out[MAX_BUF];
+    uint64_t order, sent_frames, returned_frames, underruns, overruns;
+    AuxRing send, ret;
+} Aux;
+static Aux auxes[MAX_EFFECTS];
+
+static void aux_ring_reset(AuxRing *r) { r->read = r->write = r->count = 0; }
+static int aux_ring_read(AuxRing *r, int32_t *dst, int count) {
+    if (!dst || count <= 0) return 0;
+    if (count > r->count) count = r->count;
+    const int first = count < r->capacity - r->read ? count : r->capacity - r->read;
+    memcpy(dst, r->data + r->read, (size_t)first * sizeof *dst);
+    memcpy(dst + first, r->data, (size_t)(count - first) * sizeof *dst);
+    r->read = r->capacity ? (r->read + count) % r->capacity : 0;
+    r->count -= count;
+    return count;
+}
+static int aux_ring_write(AuxRing *r, const int32_t *src, int count) {
+    if (!src || count <= 0) return 0;
+    if (count > r->capacity - r->count) count = r->capacity - r->count;
+    const int first = count < r->capacity - r->write ? count : r->capacity - r->write;
+    memcpy(r->data + r->write, src, (size_t)first * sizeof *src);
+    memcpy(r->data, src + first, (size_t)(count - first) * sizeof *src);
+    r->write = r->capacity ? (r->write + count) % r->capacity : 0;
+    r->count += count;
+    return count;
+}
+static void aux_reset(Aux *a) { aux_ring_reset(&a->send); aux_ring_reset(&a->ret); }
+static int32_t aux_pcm(float sample) {
+    const double pcm = (double)sample * 32768.0;
+    if (!isfinite(pcm)) return 0;
+    if (pcm >= INT32_MAX) return INT32_MAX;
+    if (pcm <= INT32_MIN) return INT32_MIN;
+    return (int32_t)pcm;
+}
+static void aux_frame(Aux *a, Mix *m) {
+    const int n = a->active_n, count = n * FRAME;
+    if (n <= 0) return;
+    /* Snapshot all inputs before overwriting any output, including cross-channel maps. */
+    float input[MAX_BUF][FRAME];
+    int32_t pcm[MAX_BUF * FRAME];
+    for (int ch = 0; ch < n; ch++) {
+        const int b = a->active_in[ch];
+        if (b >= 0 && b < m->buffers) memcpy(input[ch], m->buf[b], sizeof input[ch]);
+        else memset(input[ch], 0, sizeof input[ch]);
+    }
+    if (!a->active_enabled) {
+        for (int ch = 0; ch < n; ch++) {
+            const int b = a->active_out[ch];
+            if (b >= 0 && b < m->buffers) memcpy(m->buf[b], input[ch], sizeof input[ch]);
+        }
+        return;
+    }
+    if (a->send.capacity - a->send.count >= count) {
+        for (int ch = 0; ch < n; ch++)
+            for (int i = 0; i < FRAME; i++) pcm[ch * FRAME + i] = aux_pcm(input[ch][i]);
+        aux_ring_write(&a->send, pcm, count);
+        a->sent_frames++;
+    } else a->overruns++;
+    if (a->ret.count >= count) {
+        aux_ring_read(&a->ret, pcm, count);
+        a->returned_frames++;
+    } else {
+        memset(pcm, 0, (size_t)count * sizeof *pcm);
+        a->underruns++;
+    }
+    for (int ch = 0; ch < n; ch++) {
+        const int b = a->active_out[ch];
+        if (b >= 0 && b < m->buffers)
+            for (int i = 0; i < FRAME; i++) m->buf[b][i] = pcm[ch * FRAME + i] * (1.0f / 32768.0f);
+    }
+}
 /* (raiders, T18) ---- the delay effect (AddDelay: on a sub or final mix, its input buffers to its output buffers) ----
    The processing follows Eden's audio renderer, src/audio_core/renderer/command/effect/delay.cpp (SetDelayEffectParameter,
    ApplyDelay; GPL-3.0-or-later, from yuzu's GPL-2.0-or-later; master as fetched 2026-11-15, its page shows no commit), in
@@ -393,7 +504,7 @@ typedef struct {
     float *line;                    /* n x cap samples, channel-major (malloc'd at the add) */
     int cap, pos;
     float lp[MAX_CH];
-    unsigned seq;
+    uint64_t order;                 /* (its place in the mix's effect order: effect_order) */
     uint64_t buffer;
 } Delay;
 static Delay delays[MAX_DELAYS];
@@ -404,7 +515,7 @@ static int delay_samples(const Delay *d) {   /* the delay time as samples, 1 to 
 }
 static void delay_frame(Delay *d, Mix *m) {
     static int off = -1;
-    if (off < 0) off = getenv("HOS_AUDIO_NO_DELAY") != NULL;
+    if (off < 0) off = env_on("HOS_AUDIO_NO_DELAY");
     const int n = d->n > MAX_CH ? MAX_CH : d->n;
     if (n <= 0 || !d->line) return;
     if (off || !d->enabled || !(n == 1 || n == 2 || n == 4 || n == 6)) {   /* (the input as it is: Eden copies it) */
@@ -464,10 +575,10 @@ typedef struct {
     int used, mix, enabled, on, n;
     int8_t in[MAX_CH], out[MAX_CH];
     float b[3], a[2], z[MAX_CH][2];
-    unsigned seq;
+    uint64_t order;
 } Biquad;
 static Biquad biquads[MAX_BIQUADS];
-static void biquad_frame(Biquad *q, Mix *m) {
+static void biquad_effect_frame(Biquad *q, Mix *m) {
     const int n = q->n > MAX_CH ? MAX_CH : q->n;
     for (int c = 0; c < n; c++) {
         const int bi = q->in[c], bo = q->out[c];
@@ -488,36 +599,138 @@ static void biquad_frame(Biquad *q, Mix *m) {
     }
 }
 
-/* (raiders, T18) ---- aux (AddAux): state only. The send buffer the game would read stays empty (ReadAuxSendBuffer: 0
-   samples), and the mix's buffers pass through as they are, enabled or not. */
-#define MAX_AUX 16
-typedef struct { int used, mix, enabled, n; int8_t in[MAX_CH], out[MAX_CH]; } Aux;
-static Aux auxes[MAX_AUX];
-
-static unsigned effect_seq;   /* (raiders) the next effect's place in its mix's order */
-/* A mix's effects, in the order they were added (the console runs them in its effect order). */
 static void effects_frame(int mix) {
-    typedef struct { unsigned seq; int kind, i; } Entry;
-    Entry list[MAX_EFFECTS + MAX_DELAYS + MAX_BIQUADS];
-    int n = 0;
-    for (int e = 0; e < MAX_EFFECTS; e++)
-        if (reverbs[e].used && reverbs[e].mix == mix) list[n].seq = reverbs[e].seq, list[n].kind = K_EFFECT, list[n++].i = e;
-    for (int e = 0; e < MAX_DELAYS; e++)
-        if (delays[e].used && delays[e].mix == mix) list[n].seq = delays[e].seq, list[n].kind = K_DELAY, list[n++].i = e;
-    for (int e = 0; e < MAX_BIQUADS; e++)
-        if (biquads[e].used && biquads[e].mix == mix) list[n].seq = biquads[e].seq, list[n].kind = K_BIQUAD, list[n++].i = e;
-    for (int a = 1; a < n; a++)
-        for (int b = a; b > 0 && list[b].seq < list[b - 1].seq; b--) {
-            const Entry t = list[b]; list[b] = list[b - 1]; list[b - 1] = t;
+    /* Preserve insertion order across effect types, e.g. reverb followed by a CPU delay. ((raiders, T18) delay and the
+       biquad filter effect among them) */
+    enum { FX_REVERB = 1, FX_AUX, FX_DELAY, FX_BIQUAD };
+    uint64_t previous = 0;
+    for (;;) {
+        uint64_t next = UINT64_MAX;
+        int kind = 0, which = -1;
+        for (int e = 0; e < MAX_EFFECTS; e++) {
+            if (reverbs[e].used && reverbs[e].mix == mix && reverbs[e].order > previous && reverbs[e].order < next)
+                next = reverbs[e].order, kind = FX_REVERB, which = e;
+            if (auxes[e].used && auxes[e].mix == mix && auxes[e].order > previous && auxes[e].order < next)
+                next = auxes[e].order, kind = FX_AUX, which = e;
         }
-    for (int k = 0; k < n; k++) {
-        if (list[k].kind == K_EFFECT) reverb_frame(&reverbs[list[k].i], &mixes[mix]);
-        else if (list[k].kind == K_DELAY) delay_frame(&delays[list[k].i], &mixes[mix]);
-        else biquad_frame(&biquads[list[k].i], &mixes[mix]);
+        for (int e = 0; e < MAX_DELAYS; e++)
+            if (delays[e].used && delays[e].mix == mix && delays[e].order > previous && delays[e].order < next)
+                next = delays[e].order, kind = FX_DELAY, which = e;
+        for (int e = 0; e < MAX_BIQUADS; e++)
+            if (biquads[e].used && biquads[e].mix == mix && biquads[e].order > previous && biquads[e].order < next)
+                next = biquads[e].order, kind = FX_BIQUAD, which = e;
+        if (!kind) break;
+        if (kind == FX_REVERB) reverb_frame(&reverbs[which], &mixes[mix]);
+        else if (kind == FX_AUX) aux_frame(&auxes[which], &mixes[mix]);
+        else if (kind == FX_DELAY) delay_frame(&delays[which], &mixes[mix]);
+        else biquad_effect_frame(&biquads[which], &mixes[mix]);
+        previous = next;
     }
 }
 
 /* ---- the mixer ------------------------------------------------------------------------------------------------- */
+static void biquad_frame(float *samples, const float b[3], const float a[2], float z[2]) {
+    float z0 = z[0], z1 = z[1];
+    for (int i = 0; i < FRAME; i++) {
+        const float x = samples[i], y = b[0] * x + z0;
+        /* The denominator is already negated: a one-pole low pass has b0 = 1 - p, a1 = p. */
+        z0 = b[1] * x + a[0] * y + z1;
+        z1 = b[2] * x + a[1] * y;
+        samples[i] = y;
+    }
+    if (!isfinite(z0) || !isfinite(z1)) {
+        z0 = z1 = 0;
+        memset(samples, 0, FRAME * sizeof *samples);
+    }
+    z[0] = z0;
+    z[1] = z1;
+}
+
+/* ---- the controller speaker (host/pad_speaker.c): the frame's sounds of the classes sent there, mono ---- */
+static float speaker_frame[FRAME];
+static int speaker_on;   /* this frame: the pad plays (hos_pad_speaker_active when the frame began) */
+
+/* How loud a voice's channel reaches its destination: the largest of its volumes to the destination's buffers (a
+   sound placed in the world keeps its distance on the pad; where it is, left or right, a single speaker cannot say). A sound of several channels plays as their mean.
+   vol: the channel's row of volumes; n: the destination's buffers */
+static float speaker_gain(const float *vol, int n) {
+    float g = 0.0f;
+    for (int b = 0; b < n && b < MAX_BUF; b++) {
+        const float a = vol[b] < 0 ? -vol[b] : vol[b];
+        if (a > g) g = a;
+    }
+    return g;
+}
+
+/* A classed voice's frame for the pad. out: its channels after its own volume and filters. HOS_PAD_SPEAKER_ONLY: the pad
+   alone plays it, and it is left out of the game's mixes; HOS_PAD_SPEAKER_BOTH: the TV plays it too (held back by the
+   Controller sync below 0: tv_stage); HOS_PAD_SPEAKER_OFF: the game's mixes alone. */
+static void speaker_voice(const Voice *v, float out[][FRAME], const int *pad) {
+    if (!speaker_on) return;
+    for (int ch = 0; ch < v->channels && ch < MAX_CH; ch++) {
+        float g = 0.0f;
+        if (v->dest_kind == DEST_MIX && mixes[v->dest].used) {
+            g = speaker_gain(v->vol[ch], mixes[v->dest].buffers) * mixes[v->dest].volume;
+        } else if (v->dest_kind == DEST_SPLITTER && splitters[v->dest].used) {
+            const Splitter *s = &splitters[v->dest];
+            for (int d = 0; d < s->dests; d++) {
+                const int mi = s->dest_mix[d];
+                if (mi < 0 || !mixes[mi].used) continue;
+                const float a = speaker_gain(s->vol[d][ch], mixes[mi].buffers) * mixes[mi].volume;
+                if (a > g) g = a;
+            }
+        }
+        if (g == 0.0f) continue;
+        g /= (float)v->channels;   /* (a stereo sound's two sides are one sound: their mean, not their sum) */
+        for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_OFF) speaker_frame[i] += out[ch][i] * g;
+    }
+}
+
+/* ---- the Controller sync below 0 (host/pad_speaker.c): the TV's copy of the Controller + TV sounds held back ----
+   For a pad that plays later than the TV. Each mix such a sound plays into gets a delay line a buffer: the frame's held
+   sounds go into its stage, the stage into the line, and the line's sound of tv_delay samples ago into the mix, where
+   it goes on as the rest of the mix does (sub mixes, effects, the sink). Only those sounds wait: music, voices and the
+   rest of the TV's sound do not. HOS_PAD_SPEAKER_TV_DELAY=0: never held back (the earlier way). */
+#define TVD_LEN 8192   /* (samples a buffer holds back at most, a power of two: 170 ms; the sync goes to -100 ms) */
+typedef struct {
+    int buffers, at;
+    float (*line)[TVD_LEN];
+    float (*stage)[FRAME];
+} TvDelay;
+static TvDelay tvd[MAX_MIXES];
+static int tv_delay;   /* this frame: samples (0: nothing held back) */
+
+static float (*tv_stage(int mi))[FRAME] {   /* NULL: the mix's own buffers (no memory, no buffers) */
+    TvDelay *d = &tvd[mi];
+    const int n = mixes[mi].buffers < 0 ? 0 : mixes[mi].buffers > MAX_BUF ? MAX_BUF : mixes[mi].buffers;
+    if (d->line && d->buffers != n) free(d->line), free(d->stage), d->line = NULL, d->stage = NULL;
+    if (!d->line && n > 0) {
+        d->line = calloc((size_t)n, sizeof *d->line), d->stage = calloc((size_t)n, sizeof *d->stage);
+        if (!d->line || !d->stage) free(d->line), free(d->stage), d->line = NULL, d->stage = NULL;
+        d->buffers = n, d->at = 0;
+    }
+    return d->stage;
+}
+
+static void tv_delay_frame(void) {   /* after the voices: each line takes its stage and gives back its oldest */
+    for (int mi = 0; mi < MAX_MIXES; mi++) {
+        TvDelay *d = &tvd[mi];
+        if (!d->line) continue;
+        if (!mixes[mi].used || d->buffers > mixes[mi].buffers) {   /* (the mix gone or made again: its line goes with it) */
+            free(d->line), free(d->stage), memset(d, 0, sizeof *d);
+            continue;
+        }
+        const int back = tv_delay > 0 ? tv_delay : 0;
+        for (int b = 0; b < d->buffers; b++) {
+            float *line = d->line[b];
+            for (int i = 0; i < FRAME; i++) line[(d->at + i) & (TVD_LEN - 1)] = d->stage[b][i];
+            for (int i = 0; i < FRAME; i++) mixes[mi].buf[b][i] += line[(d->at + i - back) & (TVD_LEN - 1)];
+            memset(d->stage[b], 0, sizeof d->stage[b]);
+        }
+        d->at = (d->at + FRAME) & (TVD_LEN - 1);
+    }
+}
+
 static void render_voice(Voice *v) {
     /* (a started voice without a destination still plays, as on the DSP: its buffers run out and are released) */
     if (v->state != PLAY_STARTED) return;
@@ -530,7 +743,9 @@ static void render_voice(Voice *v) {
     }
     const double step = (double)v->rate * (v->pitch > 0 ? v->pitch : 1.0) / RATE;
     float out[MAX_CH][FRAME];
+    int pad[FRAME];
     int any = 0;
+    int last_source = -1, pad_mode = HOS_PAD_SPEAKER_OFF, ocarina = 0;
     /* volumes ramp from the last frame's to the new ones over the frame, as the console's DSP does (a jump clicks) */
     const float vol0 = v->ramp_volume, dvol = (v->volume - v->ramp_volume) / FRAME;
     for (int i = 0; i < FRAME; i++) {
@@ -541,39 +756,37 @@ static void render_voice(Voice *v) {
             if (!next_source_frame(v)) memset(v->cur, 0, sizeof v->cur);
             else any = 1;
         }
+        if (speaker_on && v->source != last_source) {
+            last_source = v->source;
+            pad_mode = last_source > AUDIO_SOURCE_NONE ? hos_pad_speaker_mode(last_source) : HOS_PAD_SPEAKER_OFF;
+            if (pad_mode != HOS_PAD_SPEAKER_OFF && last_source == AUDIO_SOURCE_OCARINA) ocarina = 1;
+        }
+        pad[i] = pad_mode;
         const float t = (float)v->frac, gain = vol0 + dvol * (float)(i + 1);
         for (int ch = 0; ch < v->channels; ch++) out[ch][i] = (v->prev[ch] + (v->cur[ch] - v->prev[ch]) * t) * gain;
     }
+    if (ocarina) hos_pad_speaker_ocarina_seen();
     v->ramp_volume = v->volume;
     (void)any;
     /* the biquad filters (transposed direct form II, as the DSP's) */
     for (int f = 0; f < 2; f++) {
         if (!v->bq_on[f]) continue;
-        const float b0 = v->bq_b[f][0], b1 = v->bq_b[f][1], b2 = v->bq_b[f][2], a1 = v->bq_a[f][0], a2 = v->bq_a[f][1];
-        for (int ch = 0; ch < v->channels && ch < MAX_CH; ch++) {
-            float z0 = v->bq_z[f][ch][0], z1 = v->bq_z[f][ch][1];
-            for (int i = 0; i < FRAME; i++) {
-                const float x = out[ch][i], y = b0 * x + z0;
-                z0 = b1 * x + a1 * y + z1;   /* (the denominator comes negated: a one-pole low pass is b0 = 1 - p, a1 = p) */
-                z1 = b2 * x + a2 * y;
-                out[ch][i] = y;
-            }
-            if (!isfinite(z0) || !isfinite(z1)) {   /* (blown up: silence and start over rather than a full-scale burst) */
-                z0 = z1 = 0;
-                memset(out[ch], 0, sizeof out[ch]);
-            }
-            v->bq_z[f][ch][0] = z0;
-            v->bq_z[f][ch][1] = z1;
-        }
+        for (int ch = 0; ch < v->channels && ch < MAX_CH; ch++)
+            biquad_frame(out[ch], v->bq_b[f], v->bq_a[f], v->bq_z[f][ch]);
     }
+    if (speaker_on) speaker_voice(v, out, pad);
     if (v->dest_kind == DEST_MIX && mixes[v->dest].used) {
         Mix *m = &mixes[v->dest];
+        float (*delayed)[FRAME] = tv_delay > 0 ? tv_stage(v->dest) : NULL;
         for (int ch = 0; ch < v->channels; ch++)
             for (int b = 0; b < m->buffers; b++) {
                 const float g0 = v->ramp_vol[ch][b], g1 = v->vol[ch][b];
                 if (g0 == 0.0f && g1 == 0.0f) continue;
                 const float dg = (g1 - g0) / FRAME;
-                for (int i = 0; i < FRAME; i++) m->buf[b][i] += out[ch][i] * (g0 + dg * (float)(i + 1));
+                if (!speaker_on) {
+                    for (int i = 0; i < FRAME; i++) m->buf[b][i] += out[ch][i] * (g0 + dg * (float)(i + 1));
+                } else for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_ONLY)
+                    (delayed && pad[i] == HOS_PAD_SPEAKER_BOTH ? delayed : m->buf)[b][i] += out[ch][i] * (g0 + dg * (float)(i + 1));
             }
     } else if (v->dest_kind == DEST_SPLITTER && splitters[v->dest].used) {
         Splitter *s = &splitters[v->dest];
@@ -581,35 +794,31 @@ static void render_voice(Voice *v) {
             const int mi = s->dest_mix[d];
             if (mi < 0 || !mixes[mi].used) continue;
             Mix *m = &mixes[mi];
-            /* (raiders, T18) the destination's biquad filters, on a copy (each destination filters on its own) */
-            float (*src)[FRAME] = out;
-            static float filtered[MAX_CH][FRAME];   /* (the mixer thread's only) */
-            if (s->bq_on[d][0] || s->bq_on[d][1]) {
-                src = filtered;
-                for (int ch = 0; ch < v->channels && ch < MAX_CH; ch++) {
-                    memcpy(filtered[ch], out[ch], sizeof filtered[ch]);
-                    for (int k = 0; k < 2; k++) {
-                        if (!s->bq_on[d][k]) continue;
-                        const float *b = s->bq_b[d][k], *a = s->bq_a[d][k];
-                        float z0 = s->bq_z[d][k][ch][0], z1 = s->bq_z[d][k][ch][1];
-                        for (int i = 0; i < FRAME; i++) {
-                            const float x = filtered[ch][i], y = b[0] * x + z0;
-                            z0 = b[1] * x + a[0] * y + z1;
-                            z1 = b[2] * x + a[1] * y;
-                            filtered[ch][i] = y;
-                        }
-                        if (!isfinite(z0) || !isfinite(z1)) { z0 = z1 = 0; memset(filtered[ch], 0, sizeof filtered[ch]); }
-                        s->bq_z[d][k][ch][0] = z0, s->bq_z[d][k][ch][1] = z1;
-                    }
+            float (*delayed)[FRAME] = tv_delay > 0 ? tv_stage(mi) : NULL;
+            for (int f = 0; f < 2; f++)
+                if (v->split_bq_epoch[d][f] != s->bq_epoch[d][f]) {
+                    memset(v->split_bq_z[d][f], 0, sizeof v->split_bq_z[d][f]);
+                    v->split_bq_epoch[d][f] = s->bq_epoch[d][f];
                 }
-            }
-            for (int ch = 0; ch < v->channels && ch < MAX_CH; ch++)
+            for (int ch = 0; ch < v->channels && ch < MAX_CH; ch++) {
+                float filtered[FRAME];
+                const float *samples = out[ch];
+                if (s->bq_on[d][0] || s->bq_on[d][1]) {
+                    memcpy(filtered, out[ch], sizeof filtered);
+                    for (int f = 0; f < 2; f++)
+                        if (s->bq_on[d][f]) biquad_frame(filtered, s->bq_b[d][f], s->bq_a[d][f], v->split_bq_z[d][f][ch]);
+                    samples = filtered;
+                }
                 for (int b = 0; b < m->buffers; b++) {
                     const float g0 = s->ramp[d][ch][b], g1 = s->vol[d][ch][b];
                     if (g0 == 0.0f && g1 == 0.0f) continue;
                     const float dg = (g1 - g0) / FRAME;
-                    for (int i = 0; i < FRAME; i++) m->buf[b][i] += src[ch][i] * (g0 + dg * (float)(i + 1));
+                    if (!speaker_on) {
+                        for (int i = 0; i < FRAME; i++) m->buf[b][i] += samples[i] * (g0 + dg * (float)(i + 1));
+                    } else for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_ONLY)
+                        (delayed && pad[i] == HOS_PAD_SPEAKER_BOTH ? delayed : m->buf)[b][i] += samples[i] * (g0 + dg * (float)(i + 1));
                 }
+            }
         }
     }
     memcpy(v->ramp_vol, v->vol, sizeof v->ramp_vol);   /* (splitters catch up in render_frame) */
@@ -626,8 +835,18 @@ static void render_frame(int16_t *pcm, int channels) {   /* 240 frames of the de
             const int rows = mixes[m].buffers < 0 ? 0 : mixes[m].buffers > MAX_BUF ? MAX_BUF : mixes[m].buffers;
             memset(mixes[m].buf, 0, (size_t)rows * sizeof mixes[m].buf[0]);
         }
+    speaker_on = hos_pad_speaker_active();
+    if (speaker_on) memset(speaker_frame, 0, sizeof speaker_frame);
+    {
+        static int tvd_on = -1;
+        if (tvd_on < 0) tvd_on = env_int("HOS_PAD_SPEAKER_TV_DELAY", 1) != 0;
+        tv_delay = tvd_on ? hos_pad_speaker_tv_delay() : 0;
+        if (tv_delay > TVD_LEN - FRAME) tv_delay = TVD_LEN - FRAME;
+    }
     for (int i = 0; i < MAX_VOICES; i++)
         if (voices[i].used) render_voice(&voices[i]);
+    tv_delay_frame();
+    /* (the controller's frame is written by renderer_main, after the player's volume and Mute in background) */
     for (int i = 0; i < MAX_SPLITTERS; i++)   /* (the splitters' volume ramps: once a frame, whichever voices use them) */
         if (splitters[i].used)
             for (int d = 0; d < splitters[i].dests; d++)
@@ -678,7 +897,7 @@ static void render_frame(int16_t *pcm, int channels) {   /* 240 frames of the de
     const int nch = six ? 6 : 2;
     {   /* HOS_AUDIO_STATS=1: once a second, what plays and where the signal is */
         static int stats = -1, frames;
-        if (stats < 0) stats = getenv("HOS_AUDIO_STATS") != NULL;
+        if (stats < 0) stats = env_on("HOS_AUDIO_STATS");
         if (stats && ++frames % 200 == 0) {
             int started = 0, with_buffers = 0, to_mix = 0, to_split = 0;
             for (int i = 0; i < MAX_VOICES; i++) {
@@ -767,31 +986,49 @@ static void au_device_name(unsigned device, char *out, size_t size) {
 #endif
 }
 static uint64_t au_ms(void) { return (uint64_t)GetTickCount64(); }
-/* (raiders, T18) the device's underruns so far: gaps, and the silence played after the first, in sample frames (SDL's
-   waveOut, host/posix/win32_posix.c; none counted on Windows) */
-#ifndef _WIN32
-extern volatile unsigned hos_waveout_underruns, hos_waveout_silent_bytes;
+/* (longshot) Which output Windows has as its default now (the waveOut mapper's preferred device, its number and name):
+   a key that changes when the default does; 0 when unknown. A device opened as the default stays on that device when
+   Windows moves its default (a Bluetooth headset gone and back), so the output section asks every second */
+#ifndef DRVM_MAPPER_PREFERRED_GET
+#define DRVM_MAPPER_PREFERRED_GET (0x2000 + 21)   /* (mmddk.h: DRVM_MAPPER + 21) */
 #endif
-static void au_underruns(unsigned *gaps, unsigned *silent_frames, int channels) {
-#ifndef _WIN32
-    *gaps = hos_waveout_underruns;
-    *silent_frames = hos_waveout_silent_bytes / (unsigned)(2 * (channels > 0 ? channels : 2));
+static uint32_t au_default_key(void) {
+#ifdef _WIN32
+    DWORD id = (DWORD)-1, flags = 0;
+    if (waveOutMessage((HWAVEOUT)(UINT_PTR)WAVE_MAPPER, DRVM_MAPPER_PREFERRED_GET, (DWORD_PTR)&id, (DWORD_PTR)&flags) !=
+            MMSYSERR_NOERROR || id == (DWORD)-1)
+        return 0;
+    char name[64];
+    au_device_name(id, name, sizeof name);
+    uint32_t h = 2166136261u ^ id;
+    for (const char *p = name; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+    return h ? h : 1;
 #else
-    (void)channels;
-    *gaps = *silent_frames = 0;
+    return 0;   /* (linux: SDL follows the default device itself) */
 #endif
 }
 /* HOS_AUDIO_MUTE=1 (test runs): the device opened and fed as for a player, at volume 0 */
 static void au_opened(HWAVEOUT w) {
 #ifdef _WIN32
-    if (getenv("HOS_AUDIO_MUTE")) waveOutSetVolume(w, 0);
+    if (env_on("HOS_AUDIO_MUTE")) waveOutSetVolume(w, 0);
 #else
     (void)w;
 #endif
 }
-/* The default output's channels (its shared-mode mix format on Windows, SDL's default device on Linux); 2 when
+/* The selected/default output's channels (its shared-mode mix format on Windows, SDL's playback format on Linux); 2 when
    unknown. */
 #ifdef _WIN32
+/* (longshot) The channels of a mix format that are 5.1 speakers: its channel count when its mask names a centre and a
+   pair behind or beside the player (5.1 back or side, 7.1), else 2. A device with more channels than speakers (an
+   audio interface's outputs, a Scarlett's 8 with mask 0; quad without a centre; no mask at all) was counted by its
+   channels would have the game mix 5.1, and what it puts in the centre (voices, the ocarina, Link's own sounds) and behind
+   go to outputs nothing listens to, silent. As stereo, the game's own mix down keeps every sound. */
+static int au_layout_channels(int channels, int extensible, unsigned long mask) {
+    if (channels <= 2 || !extensible) return 2;
+    const unsigned long front = 0x7, back = 0x30, side = 0x600;   /* FL FR FC; BL BR; SL SR (ksmedia.h SPEAKER_) */
+    if ((mask & front) == front && ((mask & back) == back || (mask & side) == side)) return channels;
+    return 2;
+}
 static int au_device_channels(void) {
     static const GUID clsid_enumerator = {0xbcde0395, 0xe52f, 0x467c, {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
     static const GUID iid_enumerator = {0xa95664d2, 0x9614, 0x4f35, {0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}};
@@ -801,12 +1038,32 @@ static int au_device_channels(void) {
     IMMDeviceEnumerator *e = NULL;
     if (SUCCEEDED(CoCreateInstance(&clsid_enumerator, NULL, CLSCTX_ALL, &iid_enumerator, (void **)&e)) && e) {
         IMMDevice *d = NULL;
-        if (SUCCEEDED(e->lpVtbl->GetDefaultAudioEndpoint(e, eRender, eConsole, &d)) && d) {
+        char selected[HOS_OUTPUT_ID_CAP] = {0};
+        unsigned generation = 0;
+        hos_audio_output_preference(selected, sizeof selected, &generation);
+        WCHAR wide[HOS_OUTPUT_ID_CAP];
+        const char *forced = getenv("HOS_AUDIO_DEVICE");
+        HRESULT found = E_FAIL;
+        if (!(forced && *forced) && *selected &&
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, selected, -1, wide, HOS_OUTPUT_ID_CAP))
+            found = e->lpVtbl->GetDevice(e, wide, &d);
+        if (FAILED(found) || !d) {
+            if (d) d->lpVtbl->Release(d);
+            d = NULL;
+            found = e->lpVtbl->GetDefaultAudioEndpoint(e, eRender, eConsole, &d);
+        }
+        if (SUCCEEDED(found) && d) {
             IAudioClient *a = NULL;
             if (SUCCEEDED(d->lpVtbl->Activate(d, &iid_audio_client, CLSCTX_ALL, NULL, (void **)&a)) && a) {
                 WAVEFORMATEX *mix = NULL;
                 if (SUCCEEDED(a->lpVtbl->GetMixFormat(a, &mix)) && mix) {
-                    n = mix->nChannels;
+                    const int extensible = mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+                                           (size_t)mix->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+                    const unsigned long mask = extensible ? (unsigned long)((WAVEFORMATEXTENSIBLE *)mix)->dwChannelMask : 0;
+                    n = au_layout_channels(mix->nChannels, extensible, mask);
+                    if (n != mix->nChannels)
+                        hos_log("audio: the default output has %d channels but not 5.1 speakers (channel mask %#lx): "
+                                "counted as stereo", mix->nChannels, mask);
                     CoTaskMemFree(mix);
                 }
                 a->lpVtbl->Release(a);
@@ -821,26 +1078,22 @@ static int au_device_channels(void) {
 #else
 static int au_device_channels(void) { return hos_sdl_audio_channels(); }
 #endif
-/* (hookshot) The Insert menu's Audio output (gpu/vk/vk_menu.cpp): audio_output= in hookshot_options.ini beside the game,
-   0 Auto, 1 Stereo, 2 5.1 (a number past them is the nearest, as the menu reads it). Read from the file, as
-   host/nn_applet.c reads the Handheld profile: the game asks for its speakers only once, at its start */
+/* (longshot) The Insert menu's Audio output (gpu/vk/menu/audio.cpp): audio_output= in longshot_options.ini (host/options_path.c),
+   0 Auto, 1 Stereo, 2 5.1, 3 Mono (stereo with a live final average). A number past them is the nearest, as the menu reads
+   it. Read from the file, as host/nn_applet.c reads the Handheld profile: the game asks for its speakers only once,
+   at its start */
 static int au_menu_output(void) {
-    char path[MAX_PATH];
-    const DWORD len = hos_game_path_a(path, MAX_PATH);
-    char *slash = len ? (strrchr(path, 92) ? strrchr(path, 92) : strrchr(path, 47)) : NULL;   /* (linux: '/') */
-    if (!slash) return 0;
-    snprintf(slash + 1, (size_t)(path + MAX_PATH - slash - 1), "hookshot_options.ini");
-    FILE *f = fopen(path, "r");
+    FILE *f = fopen(hos_options_file(), "r");
     if (!f) return 0;
     char line[80];
     int v = 0;
     while (fgets(line, sizeof line, f))
         if (!strncmp(line, "audio_output=", 13)) v = atoi(line + 13);
     fclose(f);
-    return v < 1 ? 0 : v > 2 ? 2 : v;
+    return v < 1 ? 0 : v > 3 ? 3 : v;
 }
-/* The speakers the game mixes for: the Insert menu's Audio output, Stereo 2 or 5.1 6, HOS_AUDIO_CHANNELS=2 or 6 over it;
-   Auto: 6 when the default output has 5.1 or more, else 2. The game asks once, at its start
+/* The speakers the game mixes for: the Insert menu's Audio output, Stereo/Mono 2 or 5.1 6, HOS_AUDIO_CHANNELS=2 or 6 over it;
+   Auto: 6 when the default output has 5.1 or more speakers (au_layout_channels), else 2. The game asks once, at its start
    (GetActiveAudioDeviceChannelCountForOutput), and pans for that many, so a change takes a restart. Told 2 (always,
    before), it put nothing behind the player, and a 5.1 system played the whole game from the front speakers (issue
    1124). Its device sink has the six channels either way; with two speakers they are mixed down. */
@@ -857,11 +1110,11 @@ static int au_speakers(void) {
                 hos_log("audio: %s for the game (HOS_AUDIO_CHANNELS)", n == 6 ? "5.1" : "stereo");
             } else if (menu) {
                 n = menu == 2 ? 6 : 2;
-                hos_log("audio: %s for the game (the Insert menu's Audio output)", n == 6 ? "5.1" : "stereo");
+                hos_log("audio: %s for the game (the Insert menu's Speaker layout)", n == 6 ? "5.1" : "stereo");
             } else {
                 const int device = au_device_channels();
                 n = device >= 6 ? 6 : 2;
-                hos_log("audio: %s for the game (the default output has %d channels)", n == 6 ? "5.1" : "stereo", device);
+                hos_log("audio: %s for the game (the selected/default output has %d channels)", n == 6 ? "5.1" : "stereo", device);
             }
             known = n;
         }
@@ -894,6 +1147,7 @@ static const WAVEFORMATEX *au_format(const WAVEFORMATEX *f) {
 #define OUT_MAX_CH 6
 static HWAVEOUT wout;
 static WAVEHDR hdr[NBLOCKS];
+static unsigned char out_submitted[NBLOCKS];
 static int16_t blocks[NBLOCKS][FRAME * 2 * OUT_MAX_CH];
 static int fill_block, fill_frames;
 static int out_channels = 2;   /* the device's (and the dump's): 2, or 6 for 5.1 */
@@ -915,7 +1169,51 @@ static void output_error(const char *operation, MMRESULT result) {
 static int out_next;           /* the next candidate: 0 = HOS_AUDIO_DEVICE, 1 = the default, 2.. = device n-2 */
 static uint64_t out_opened, out_stall_since;
 static unsigned out_played, out_peak, out_reported;
-static unsigned out_dropped;   /* (raiders, T18) frames not queued: the device was behind (reported by the mixer) */
+static unsigned out_completed; /* completed 10 ms blocks, not merely accepted writes */
+/* (longshot) A device gone (a Bluetooth headset off, the audio service restarted: "no driver", "invalid handle" from the
+   next call) is closed and the default opened again; none opening, the default is tried every second until one does.
+   Opened as the default, the output follows Windows': its key (au_default_key) looked at every second, a change reopens
+   there. Before, a call that failed this way was only logged, the same block tried again for good, and the game had no
+   sound for the rest of the run, on any device (RX 5500M laptop, a WH-CH720N headset) */
+static int out_retry, out_reopens;
+static uint64_t out_retry_at, out_default_seen;
+static uint32_t out_default_key;   /* (0: not opened as the default, or Windows did not say which it is) */
+static char out_wanted[HOS_OUTPUT_ID_CAP];
+static unsigned out_generation;
+static int out_named_active, out_force_default;
+static uint64_t out_named_retry_at, out_named_retry_wait = 3000;
+static void output_named_failed(void) {
+    out_named_retry_at = au_ms() + out_named_retry_wait;
+    if (out_named_retry_wait < 60000)
+        out_named_retry_wait = out_named_retry_wait * 2 > 60000 ? 60000 : out_named_retry_wait * 2;
+}
+static int au_device_gone(MMRESULT r) { return r == 2 || r == 5 || r == 6; }   /* BADDEVICEID, INVALHANDLE, NODRIVER */
+/* Probe into a separate handle: a failed named retry must leave the working default untouched. */
+static HWAVEOUT output_probe_device(unsigned device, const WAVEFORMATEX *f) {
+    HWAVEOUT opened = NULL;
+    const MMRESULT result = waveOutOpen(&opened, device, au_format(f), 0, 0, CALLBACK_NULL);
+    if (result != MMSYSERR_NOERROR) {
+        output_error("waveOutOpen", result);
+        return NULL;
+    }
+    return opened;
+}
+static void output_use_device(HWAVEOUT opened, unsigned device, const WAVEFORMATEX *f) {
+    wout = opened;
+    au_opened(wout);
+    out_default_key = device == WAVE_MAPPER ? au_default_key() : 0;
+    out_default_seen = au_ms();
+    char name[64];
+    if (device == WAVE_MAPPER) snprintf(name, sizeof name, "the default device");
+    else au_device_name(device, name, sizeof name);
+    hos_log("audio: output on %s (%u devices), %s", name, au_device_count(), f->nChannels == 6 ? "5.1" : "stereo");
+}
+static int output_try_device(unsigned device, const WAVEFORMATEX *f) {
+    HWAVEOUT opened = output_probe_device(device, f);
+    if (!opened) return 0;
+    output_use_device(opened, device, f);
+    return 1;
+}
 static int output_try(int candidate, const WAVEFORMATEX *f) {
     const char *want = getenv("HOS_AUDIO_DEVICE");
     unsigned device;
@@ -923,23 +1221,30 @@ static int output_try(int candidate, const WAVEFORMATEX *f) {
         if (!want || !*want) return 0;
         device = (unsigned)atoi(want);
     } else device = candidate == 1 ? WAVE_MAPPER : (unsigned)(candidate - 2);
-    const MMRESULT result = waveOutOpen(&wout, device, au_format(f), 0, 0, CALLBACK_NULL);
-    if (result != MMSYSERR_NOERROR) {
-        output_error("waveOutOpen", result);
-        wout = NULL;
-        return 0;
+    return output_try_device(device, f);
+}
+static void output_stream_started(void) {
+    for (int i = 0; i < NBLOCKS; i++) {
+        memset(&hdr[i], 0, sizeof hdr[i]);
+        hdr[i].lpData = (LPSTR)blocks[i];
+        hdr[i].dwBufferLength = FRAME * 2 * out_channels * sizeof blocks[0][0];
+        hdr[i].dwFlags = WHDR_DONE;
+        out_submitted[i] = 0;
     }
-    au_opened(wout);
-    char name[64];
-    if (device == WAVE_MAPPER) snprintf(name, sizeof name, "the default device");
-    else au_device_name(device, name, sizeof name);
-    hos_log("audio: output on %s (%u devices), %s", name, au_device_count(), f->nChannels == 6 ? "5.1" : "stereo");
-    return 1;
+    fill_block = fill_frames = 0;
+    out_opened = au_ms();
+    out_stall_since = 0;
+    out_played = out_peak = out_reported = out_completed = 0;
 }
 /* The channels: the game's speakers (au_speakers). A 5.1 format no device takes is stereo instead: the device sink's
    six channels are then mixed down, nothing is lost. */
 static void output_open(void) {
     static int dump_done;
+    hos_audio_output_preference(out_wanted, sizeof out_wanted, &out_generation);
+    const char *override = getenv("HOS_AUDIO_DEVICE");
+    const int forced = override && *override, named = !forced && *out_wanted;
+    const int selected = named && !out_force_default ? hos_audio_output_resolve(out_wanted) : -1;
+    out_named_active = 0;
     int channels = au_speakers();
     if (!dump_done) {
         const char *d = getenv("HOS_AUDIO_DUMP");
@@ -950,7 +1255,10 @@ static void output_open(void) {
         out_channels = channels;
         dump_done = 1;
     }
-    if (getenv("HOS_AUDIO") && atoi(getenv("HOS_AUDIO")) == 0) return;
+    if (!env_on_or("HOS_AUDIO", 1)) {
+        hos_audio_output_report(HOS_OUTPUT_UNAVAILABLE | (forced ? HOS_OUTPUT_OVERRIDE : 0));
+        return;
+    }
     if (dump) channels = out_channels;   /* (a dump keeps one layout: no stereo fallback) */
     for (;;) {
         WAVEFORMATEX f = {0};
@@ -960,40 +1268,107 @@ static void output_open(void) {
         f.wBitsPerSample = 16;
         f.nBlockAlign = 2 * channels;
         f.nAvgBytesPerSec = RATE * 2 * channels;
-        const int candidates = 2 + (int)au_device_count();
-        for (int tried = 0; tried < candidates && !wout; tried++) {
-            const int c = out_next;
-            out_next = (out_next + 1) % candidates;
-            output_try(c, &f);
+        if (named) {
+            if (selected >= 0) {
+                out_named_active = output_try_device((unsigned)selected, &f);
+                if (!wout && channels == 6 && !dump) { /* Prefer stereo on the requested endpoint over another endpoint. */
+                    WAVEFORMATEX stereo = f;
+                    stereo.nChannels = 2, stereo.nBlockAlign = 4, stereo.nAvgBytesPerSec = RATE * 4;
+                    out_named_active = output_try_device((unsigned)selected, &stereo);
+                    if (wout) channels = 2;
+                }
+            }
+            if (!wout) output_try_device(WAVE_MAPPER, &f);
+        } else {
+            const int candidates = 2 + (int)au_device_count();
+            for (int tried = 0; tried < candidates && !wout; tried++) {
+                const int c = out_next;
+                out_next = (out_next + 1) % candidates;
+                output_try(c, &f);
+            }
         }
         if (wout || channels == 2 || dump) break;
         hos_log("audio: no device took 5.1: stereo instead");
         channels = 2;
     }
     out_channels = channels;
+    out_force_default = 0;
+    hos_audio_output_report((named && !out_named_active ? HOS_OUTPUT_FALLBACK : 0) |
+                            (forced ? HOS_OUTPUT_OVERRIDE : 0) | (!wout ? HOS_OUTPUT_UNAVAILABLE : 0));
+    if (named && !out_named_active) output_named_failed();
+    else if (!named) out_named_retry_wait = 3000;
+    out_retry = !wout, out_retry_at = au_ms();   /* (none opened: tried again in a second, output_frame) */
     if (!wout) return;
-    for (int i = 0; i < NBLOCKS; i++) {
-        memset(&hdr[i], 0, sizeof hdr[i]);
-        hdr[i].lpData = (LPSTR)blocks[i];
-        hdr[i].dwBufferLength = FRAME * 2 * channels * sizeof blocks[0][0];   /* (two frames) */
-        hdr[i].dwFlags = WHDR_DONE;
-    }
-    fill_block = fill_frames = 0;
-    out_opened = au_ms();
-    out_stall_since = 0;
-    out_played = out_peak = out_reported = 0;
+    output_stream_started();
 }
-static void output_reopen(void) {
-    static int reopens;
-    out_stall_since = 0;
-    if (++reopens > 6) return;
-    hos_log("audio: the output device took no sound for 1.5 s: trying the next one");
+static void output_close(void) {   /* (what fails here is not looked at: a device gone takes none of these calls) */
+    if (!wout) return;
     waveOutReset(wout);
     for (int i = 0; i < NBLOCKS; i++)
         if (hdr[i].dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(wout, &hdr[i], sizeof hdr[i]);
     waveOutClose(wout);
     wout = NULL;
+}
+static void output_reopen(void) {   /* (a device that takes nothing: the next candidate, 6 times; again after 30 s of sound) */
+    out_stall_since = 0;
+    /* A named attempt never consumes the default's recovery budget or traps us on a known stalled handle. */
+    if (!out_named_active && ++out_reopens > 6) return;
+    hos_log("audio: the output device took no sound for 1.5 s: trying the next one");
+    output_close();
+    out_force_default = 1;
     output_open();
+}
+static void output_open_default(void) {   /* (HOS_AUDIO_DEVICE first when it is set, as at the start) */
+    const char *want = getenv("HOS_AUDIO_DEVICE");
+    out_next = want && *want ? 0 : 1;
+    output_open();
+}
+static void output_move(const char *why) {
+    hos_log("audio: %s: the output opened again on the default device", why);
+    output_close();
+    out_force_default = 1;
+    output_open_default();
+}
+/* Audio thread, before mixing. Keep the fallback handle/ring until the requested endpoint actually opens. */
+static void output_retry_named(void) {
+    const int selected = hos_audio_output_resolve(out_wanted);
+    if (selected < 0) { output_named_failed(); return; }
+    int channels = dump ? out_channels : au_speakers();
+    WAVEFORMATEX f = {0};
+    f.wFormatTag = WAVE_FORMAT_PCM;
+    f.nChannels = channels;
+    f.nSamplesPerSec = RATE;
+    f.wBitsPerSample = 16;
+    f.nBlockAlign = 2 * channels;
+    f.nAvgBytesPerSec = RATE * 2 * channels;
+    HWAVEOUT opened = output_probe_device((unsigned)selected, &f);
+    if (!opened && channels == 6 && !dump) {
+        channels = 2;
+        f.nChannels = 2, f.nBlockAlign = 4, f.nAvgBytesPerSec = RATE * 4;
+        opened = output_probe_device((unsigned)selected, &f);
+    }
+    if (!opened) { output_named_failed(); return; }
+    output_close();
+    output_use_device(opened, (unsigned)selected, &f);
+    out_channels = channels;
+    out_named_active = 1, out_force_default = 0, out_retry = 0;
+    output_stream_started();
+    hos_audio_output_report(0);
+}
+/* Audio thread only, before mixing: output_open can change the sink's channel count. */
+static void output_route_update(void) {
+    if (!env_on_or("HOS_AUDIO", 1)) return;
+    unsigned before = out_generation;
+    hos_audio_output_preference(out_wanted, sizeof out_wanted, &out_generation);
+    if (before != out_generation) {
+        output_close();
+        out_force_default = 0, out_reopens = 0, out_named_retry_wait = 3000;
+        hos_log("audio: playback preference changed: reopening the stream");
+        output_open_default();
+    } else if (*out_wanted && !out_named_active && !(getenv("HOS_AUDIO_DEVICE") && *getenv("HOS_AUDIO_DEVICE")) &&
+               au_ms() >= out_named_retry_at) {
+        output_retry_named();
+    }
 }
 static void dump_finish(void) {
     if (!dump) return;
@@ -1017,6 +1392,7 @@ static void dump_finish(void) {
     fflush(dump);
 }
 static void output_frame(const int16_t *pcm) {
+    const int mixed = out_channels;   /* (renderer_main mixed this frame for the device open now) */
     if (dump) {
         fwrite(pcm, (size_t)(2 * out_channels), FRAME, dump);
         dump_bytes += (uint32_t)(FRAME * 2 * out_channels);
@@ -1027,7 +1403,20 @@ static void output_frame(const int16_t *pcm) {
             fseek(dump, at, SEEK_SET);
         }
     }
-    if (!wout) return;
+    if (!wout) {
+        if (!out_retry || au_ms() - out_retry_at < 1000) return;
+        output_open_default();   /* (the service back, a device plugged in) */
+        if (!wout) return;
+    }
+    if (out_default_key && au_ms() - out_default_seen >= 1000) {
+        out_default_seen = au_ms();
+        const uint32_t now = au_default_key();
+        if (now && now != out_default_key) {
+            output_move("Windows' default output changed");
+            if (!wout) return;
+        }
+    }
+    if (out_channels != mixed) return;   /* (another channel count opened: this frame is dropped, the next is mixed for it) */
     for (int i = 0; i < FRAME * out_channels; i++) {
         const unsigned a = (unsigned)(pcm[i] < 0 ? -pcm[i] : pcm[i]);
         if (a > out_peak) out_peak = a;
@@ -1040,7 +1429,6 @@ static void output_frame(const int16_t *pcm) {
     WAVEHDR *h = &hdr[fill_block];
     if (fill_frames == 0) {
         if (!(h->dwFlags & WHDR_DONE)) {   /* the device is behind: this frame is dropped */
-            out_dropped++;
             const uint64_t now = au_ms();
             if (!out_stall_since) out_stall_since = now;
             else if (now - out_stall_since > 1500) output_reopen();
@@ -1051,8 +1439,16 @@ static void output_frame(const int16_t *pcm) {
             const MMRESULT result = waveOutUnprepareHeader(wout, h, sizeof *h);
             if (result != MMSYSERR_NOERROR) {
                 output_error("waveOutUnprepareHeader", result);
+                if (au_device_gone(result)) output_move("the output device went away");
                 return;   /* the driver has not released the header: do not change its samples or flags */
             }
+            /* Thirty seconds of returned audio blocks prove playback; an open or queued write does not. */
+            if (out_submitted[fill_block] && out_completed < RATE * 30 / (FRAME * 2) &&
+                ++out_completed == RATE * 30 / (FRAME * 2)) {
+                out_reopens = 0;
+                if (out_named_active) out_named_retry_wait = 3000;
+            }
+            out_submitted[fill_block] = 0;
         }
     }
     memcpy(blocks[fill_block] + fill_frames * FRAME * out_channels, pcm, (size_t)(FRAME * 2 * out_channels));
@@ -1063,10 +1459,17 @@ static void output_frame(const int16_t *pcm) {
         if (result == MMSYSERR_NOERROR) {
             operation = "waveOutWrite";
             result = waveOutWrite(wout, h, sizeof *h);
-            if (result == MMSYSERR_NOERROR) out_played++;
+            if (result == MMSYSERR_NOERROR) {
+                out_submitted[fill_block] = 1;
+                out_played++;
+            }
         }
         if (result != MMSYSERR_NOERROR) {
             output_error(operation, result);
+            if (au_device_gone(result)) {
+                output_move("the output device went away");
+                return;
+            }
             /* A failed submission has no completion to set DONE. Reuse only a host-owned block; a prepared header
                is unprepared on its next turn. Without this, returning to this slot drops every later audio frame. */
             if (!(h->dwFlags & WHDR_INQUEUE)) h->dwFlags |= WHDR_DONE;
@@ -1096,13 +1499,14 @@ static void output_frame(const int16_t *pcm) {
    HOS_AUDIO_IMMEDIATE=1: every change applied as it comes (as before). */
 enum { OP_VOICE_RELEASE, OP_VOICE_DEST, OP_VOICE_MIX_VOLUME, OP_VOICE_VOLUME, OP_VOICE_PITCH, OP_VOICE_BIQUAD,
        OP_VOICE_STATE, OP_VOICE_APPEND, OP_MIX_RELEASE, OP_MIX_VOLUME, OP_MIX_DEST, OP_MIX_MIX_VOLUME, OP_SPLIT_RELEASE,
-       OP_SPLIT_DEST, OP_SPLIT_VOLUME, OP_SPLIT_BIQUAD };   /* ((raiders) the last: T18) */
+       OP_SPLIT_DEST, OP_SPLIT_VOLUME, OP_SPLIT_BIQUAD, OP_AUX_ENABLE, OP_AUX_MAP, OP_AUX_RELEASE };
 typedef struct {
     int op, idx, tgt;          /* our voice / mix / splitter; a destination mix or splitter (-1: none) */
     int i0, i1, i2;            /* (op-specific: a kind, an index, channels, a state) */
     uint64_t wbp;              /* an appended WaveBuffer's identity */
     float f, b[3], a[2];
     WB wb;
+    int8_t in[MAX_BUF], out[MAX_BUF];
 } Cmd;
 static Cmd *cmds;
 static int ncmds, cmds_cap;
@@ -1115,6 +1519,8 @@ static void apply(const Cmd *k) {   /* (with the lock held) */
         switch (k->op) {
         case OP_VOICE_RELEASE: v->used = 0; break;
         case OP_VOICE_DEST:
+            if (v->dest != k->tgt || v->dest_kind != k->i0)
+                memset(v->split_bq_epoch, 0, sizeof v->split_bq_epoch);
             v->dest = k->tgt;
             v->dest_kind = k->tgt < 0 ? DEST_NONE
                          : k->i0 == DEST_MIX ? (mixes[k->tgt].used ? DEST_MIX : DEST_NONE)
@@ -1147,6 +1553,7 @@ static void apply(const Cmd *k) {   /* (with the lock held) */
             if (v->pending_wb > 0) v->pending_wb--;
             if (v->nwb < MAX_WB) {
                 v->wbc[v->nwb] = k->wb;
+                v->wbc[v->nwb].source = k->i0;
                 v->wb[v->nwb++] = k->wbp;
             } else {
                 release_wb(v, k->wbp);
@@ -1163,6 +1570,8 @@ static void apply(const Cmd *k) {   /* (with the lock held) */
         case OP_MIX_RELEASE:
             m->used = 0;
             if (sink_mix == k->idx) sink_mix = -1;
+            for (int e = 0; e < MAX_EFFECTS; e++)
+                if (auxes[e].used && auxes[e].mix == k->idx) auxes[e].mix = -1;
             break;
         case OP_MIX_VOLUME: m->volume = k->f; break;
         case OP_MIX_DEST:   /* (a sub mix into a splitter: not used by TOTK so far) */
@@ -1173,17 +1582,42 @@ static void apply(const Cmd *k) {   /* (with the lock held) */
         }
         return;
     }
+    if (k->op >= OP_AUX_ENABLE) {
+        Aux *a = &auxes[k->idx];
+        if (!a->used) return;
+        switch (k->op) {
+        case OP_AUX_ENABLE:
+            a->active_enabled = k->i0;
+            aux_reset(a);
+            break;
+        case OP_AUX_MAP:
+            if (a->active_n != k->i0 || memcmp(a->active_in, k->in, (size_t)k->i0) ||
+                memcmp(a->active_out, k->out, (size_t)k->i0)) aux_reset(a);
+            a->active_n = k->i0;
+            memcpy(a->active_in, k->in, (size_t)k->i0);
+            memcpy(a->active_out, k->out, (size_t)k->i0);
+            a->send.capacity = a->ret.capacity = k->i0 ? a->sample_count / (FRAME * k->i0) * (FRAME * k->i0) : 0;
+            break;
+        case OP_AUX_RELEASE: memset(a, 0, sizeof *a); break;
+        }
+        return;
+    }
     Splitter *s = &splitters[k->idx];
     if (!s->used) return;
     switch (k->op) {
     case OP_SPLIT_RELEASE: s->used = 0; break;
-    case OP_SPLIT_DEST: s->dest_mix[k->i0] = tgt_mix; break;
+    case OP_SPLIT_DEST:
+        if (s->dest_mix[k->i0] != tgt_mix)
+            for (int f = 0; f < 2; f++) s->bq_epoch[k->i0][f] = ++split_bq_epoch;
+        s->dest_mix[k->i0] = tgt_mix;
+        break;
     case OP_SPLIT_VOLUME:
         s->vol[k->i0][k->i1][k->i2] = k->f;
         if (s->dest_mix[k->i0] < 0) s->dest_mix[k->i0] = tgt_mix;
         break;
-    case OP_SPLIT_BIQUAD:   /* (raiders, T18) destination i0, filter i1, enabled i2 */
-        if (k->i2 && !s->bq_on[k->i0][k->i1]) memset(s->bq_z[k->i0][k->i1], 0, sizeof s->bq_z[k->i0][k->i1]);
+    case OP_SPLIT_BIQUAD:
+        if (tgt_mix < 0 || s->dest_mix[k->i0] != tgt_mix) break;
+        if (s->bq_on[k->i0][k->i1] != k->i2) s->bq_epoch[k->i0][k->i1] = ++split_bq_epoch;
         s->bq_on[k->i0][k->i1] = k->i2;
         memcpy(s->bq_b[k->i0][k->i1], k->b, sizeof k->b);
         memcpy(s->bq_a[k->i0][k->i1], k->a, sizeof k->a);
@@ -1192,7 +1626,7 @@ static void apply(const Cmd *k) {   /* (with the lock held) */
 }
 static void submit(const Cmd *k) {   /* (with the lock held) */
     static int immediate = -1;
-    if (immediate < 0) immediate = getenv("HOS_AUDIO_IMMEDIATE") != NULL;
+    if (immediate < 0) immediate = env_on("HOS_AUDIO_IMMEDIATE");
     if (ncmds == cmds_cap && !immediate) {
         const int cap = cmds_cap ? cmds_cap * 2 : 4096;
         Cmd *grown = (Cmd *)realloc(cmds, (size_t)cap * sizeof *grown);
@@ -1218,7 +1652,7 @@ static int64_t audio_mix_deadline(int64_t now, int64_t next, int64_t period) {
     return next;
 }
 
-/* ---- the player's volume (the Insert menu's Audio tab, gpu/vk/vk_menu.cpp) ------------------------------------- */
+/* ---- the player's volume (the Insert menu's Audio tab, gpu/vk/menu/volume.cpp) --------------------------------- */
 /* The frame's samples (frames x channels, interleaved) scaled from `from`, the gain the last frame ended at, to `want`,
    step by step over the frame, so a change does not click. The gains are 0 to 1: nothing clips. Returns the gain the
    frame ended at. tests/test_audio_volume.py */
@@ -1229,6 +1663,13 @@ static float audio_apply_gain(int16_t *pcm, int frames, int channels, float from
         for (int c = 0; c < channels; c++) pcm[i * channels + c] = (int16_t)lrintf((float)pcm[i * channels + c] * g);
     }
     return want;
+}
+
+/* The same ramp on the controller speaker's mono frame (host/pad_speaker.c), so Volume and Mute in background reach the
+   sounds sent there as they reach the TV's: Controller only and Controller + TV alike. tests/test_audio_volume.py */
+static void audio_apply_gain_mono(float *s, int frames, float from, float want) {
+    if (from == 1.0f && want == 1.0f) return;
+    for (int i = 0; i < frames; i++) s[i] *= from + (want - from) * (float)(i + 1) / (float)frames;
 }
 
 /* Whether the game's window counts as in front, as host/nn_hid.c's game_in_front decides it: the game's own window does,
@@ -1258,7 +1699,7 @@ static float audio_volume_curve(int percent) {
     const float v = (float)(percent < 0 ? 0 : percent > 100 ? 100 : percent) / 100.0f;
     return v * v;
 }
-/* The gain the menu asks for: Volume and Mute in background. With no menu (the WebGPU renderer) the game plays at full
+/* The gain the menu asks for: Volume and Mute in background. With no menu (no renderer) the game plays at full
    volume. */
 static float audio_player_gain(void) {
     int rx_option(int id, int otherwise);
@@ -1267,6 +1708,15 @@ static float audio_player_gain(void) {
     if (volume > 100) volume = 100;
     if (volume && rx_option(HOS_OPT_MUTE_BACKGROUND, 0) && !audio_window_in_front()) volume = 0;
     return audio_volume_curve(volume);
+}
+
+/* Average in 32 bits so full-scale samples cannot overflow. Surround stays untouched. */
+static void audio_mono(int16_t *pcm, int frames, int channels, int enabled) {
+    if (!enabled || channels != 2) return;
+    for (int i = 0; i < frames; i++) {
+        const int16_t mono = (int16_t)(((int32_t)pcm[2 * i] + pcm[2 * i + 1]) / 2);
+        pcm[2 * i] = pcm[2 * i + 1] = mono;
+    }
 }
 
 /* ---- the renderer thread --------------------------------------------------------------------------------------- */
@@ -1287,30 +1737,26 @@ static DWORD WINAPI renderer_main(void *p) {
         hos_sleep_ns(next - hos_now_ns());
         next = audio_mix_deadline(hos_now_ns(), next, period);
         if (!renderer_running) continue;
+        output_route_update();
         au_lock();
         if (ncmds && hos_now_ns() - last_update_ns > 50000000) commit();   /* (no update came: see "parameter updates") */
         render_frame(pcm, out_channels);
         au_unlock();
         if (gain_frames-- <= 0) gain_want = audio_player_gain(), gain_frames = 20;   /* (the menu read every 100 ms) */
-        gain = audio_apply_gain(pcm, FRAME, out_channels, gain, gain_want);
+        const float gain_from = gain;
+        gain = audio_apply_gain(pcm, FRAME, out_channels, gain_from, gain_want);
+        if (speaker_on) {   /* (every frame, silence too: the pad's stream runs on) */
+            audio_apply_gain_mono(speaker_frame, FRAME, gain_from, gain_want);
+            hos_pad_speaker_write(speaker_frame, FRAME);
+        }
+        int rx_option(int id, int otherwise);
+        audio_mono(pcm, FRAME, out_channels, rx_option(HOS_OPT_AUDIO_OUTPUT, 0) == 3);
+        if (hos_pad_speaker_headphones_all()) {   /* (headphones in the pad's jack take all the sound, as on the console: the TV is silent) */
+            hos_pad_speaker_write_stereo(pcm, FRAME, out_channels);
+            memset(pcm, 0, sizeof(int16_t) * FRAME * (size_t)out_channels);
+        }
         output_frame(pcm);
         elapsed_frames++;
-        if (elapsed_frames % 2000 == 0) {   /* (raiders, T18) every 10 s, when the output had a gap or dropped frames */
-            static unsigned last_gaps, last_silent, last_dropped;
-            unsigned gaps, silent;
-            au_underruns(&gaps, &silent, out_channels);
-            if (gaps != last_gaps || out_dropped != last_dropped)
-                hos_log("audio: output underrun: %u gaps (%.1f ms of silence), %u frames dropped (the device behind) in the "
-                        "last 10 s; %u gaps, %u dropped in all", gaps - last_gaps, (silent - last_silent) / 48.0,
-                        out_dropped - last_dropped, gaps, out_dropped);
-            last_gaps = gaps, last_silent = silent, last_dropped = out_dropped;
-        }
-        if (elapsed_frames == 12000 && wout) {   /* (raiders, T18) at 60 s: the queue's depth, the mixer's latency */
-            int queued = 0;
-            for (int i = 0; i < NBLOCKS; i++) queued += !(hdr[i].dwFlags & WHDR_DONE);
-            hos_log("audio: output latency at 60 s: %d of %d blocks queued (%d ms), then the device's own buffer", queued,
-                    NBLOCKS, queued * 2 * FRAME * 1000 / RATE);
-        }
         if (renderer_event) hos_system_event_signal(renderer_event);
     }
 }
@@ -1349,7 +1795,12 @@ HLE(_ZN2nn5audio30GetRequiredBufferSizeForReverbEii) { RET(0x10000); }
 HLE(_ZN2nn5audio29GetRequiredBufferSizeForDelayENS_8TimeSpanEii) { RET(0x10000); }
 HLE(_ZN2nn5audio36GetRequiredBufferSizeForLightLimiterENS_8TimeSpanEii) { RET(0x1000); }
 HLE(_ZN2nn5audio43GetRequiredBufferSizeForAuxSendReturnBufferEPKNS0_22AudioRendererParameterEii) {
-    RET((uint64_t)(int)ARG(1) * (uint64_t)(int)ARG(2) * 4 + 0x100);   /* frames x channels of int32 */
+    const int frames = (int)ARG(1), channels = (int)ARG(2);
+    const int samples = ARG(0) ? (int)G32(ARG(0) + 4) : 0;
+    if (frames <= 0 || channels <= 0 || samples <= 0 ||
+        (uint64_t)frames * channels > (INT32_MAX - 191u) / (4u * (uint64_t)samples)) { RET(0); return; }
+    const uint64_t bytes = (uint64_t)frames * channels * samples * sizeof(int32_t);
+    RET(((bytes + 63) & ~63ULL) + 128);  /* cache-line-aligned samples plus two cursor blocks */
 }
 
 /* AudioRendererParameter: sampleRate, sampleCount, mixBufferCount, subMixCount, voiceCount, sinkCount, effectCount,
@@ -1399,6 +1850,7 @@ HLE(_ZN2nn5audio39IsDeviceOutputVolumeAutoTuneModeEnabledEv) { RET(volume_auto_t
 /* (raiders, T18) a float (the game stores s0 at its 0x83571d9c): 1, Eden's renderer's default voice drop parameter */
 HLE(_ZN2nn5audio34GetAudioRendererVoiceDropParameterENS0_19AudioRendererHandleE) { ret_float(c, 1.0f); }
 
+
 /* GetSampleByteSize(SampleFormat): PcmInt8 1, PcmInt16 2, PcmInt24 3, PcmInt32 4, PcmFloat 4 (ADPCM: no fixed size).
    The game steps through sample buffers by it: 0 kept the main thread looping (f_089d3588) while Great Sky Island
    loaded. */
@@ -1413,7 +1865,7 @@ HLE(_ZN2nn5audio17GetSampleByteSizeENS0_12SampleFormatE) {
    a handle only. The three words written into it before overwrote the 16 bytes after it: MKW keeps pool objects
    where those bytes are a heap's links (its "Sound" heap's free list broke). */
 static struct { uint64_t addr, size; int used; } au_pools[1024];
-/* (hookshot) the handle lives in the game's MemoryPoolType (guest memory): its index is checked against the table */
+/* (longshot) the handle lives in the game's MemoryPoolType (guest memory): its index is checked against the table */
 static int pool_index(uint64_t obj) {
     const int i = get_handle(obj, K_POOL);
     return i >= 0 && i < 1024 && au_pools[i].used ? i : -1;
@@ -1450,7 +1902,7 @@ static int new_mix(uint64_t obj, int final_mix, int buffers) {
     au_lock();
     int i = 0;
     while (i < MAX_MIXES && mixes[i].used) i++;
-    if (i == MAX_MIXES) { au_unlock(); AUT("audio: mix refused (all %d taken)", MAX_MIXES); return 0; }
+    if (i == MAX_MIXES) { au_unlock(); return 0; }
     memset(&mixes[i], 0, sizeof mixes[i]);
     mixes[i].used = 1;
     mixes[i].final_mix = final_mix;
@@ -1495,8 +1947,6 @@ static void set_mix_volume(Ctx *c) {
 HLE(_ZN2nn5audio17SetFinalMixVolumeEPNS0_12FinalMixTypeEf) { set_mix_volume(c); }
 HLE(_ZN2nn5audio15SetSubMixVolumeEPNS0_10SubMixTypeEf) {
     AUT("audio: sub mix %d volume %.3f", mix_index(ARG(0)), farg(c, 0));
-    if (mix_index(ARG(0)) < 0 && ARG(0))   /* ((raiders, T18) whose object: what its first word holds) */
-        AUT("audio:   (sub mix object %#llx holds %#llx)", (unsigned long long)ARG(0), (unsigned long long)G64(ARG(0)));
     set_mix_volume(c);
 }
 static void set_mix_dest(uint64_t obj, int kind, uint64_t dest) {
@@ -1581,6 +2031,27 @@ static void set_split_volume(Ctx *c) {
 HLE(_ZN2nn5audio20SetSplitterMixVolumeEPNS0_12SplitterTypeEiPNS0_10SubMixTypeEfii) { set_split_volume(c); }
 HLE(_ZN2nn5audio20SetSplitterMixVolumeEPNS0_12SplitterTypeEiPNS0_12FinalMixTypeEfii) { set_split_volume(c); }
 
+/* Float biquad parameters: bool enable @0, float numerator[3] @4, denominator[2] @16.
+   Copy now: callers reuse the parameter memory before RequestUpdateAudioRenderer. */
+static void read_float_biquad(Cmd *k, uint64_t p) {
+    memcpy(k->b, GP(p + 4), sizeof k->b);
+    memcpy(k->a, GP(p + 16), sizeof k->a);
+}
+static void set_split_biquad(Ctx *c) {
+    au_lock();
+    const int d = (int)ARG(1), f = (int)ARG(3), mix = mix_index(ARG(2));
+    Splitter *s = splitter_of(ARG(0));
+    if (s && d >= 0 && d < s->dests && f >= 0 && f < 2 && mix >= 0 && ARG(4)) {
+        Cmd k = {.op = OP_SPLIT_BIQUAD, .idx = (int)(s - splitters), .tgt = mix,
+                 .i0 = d, .i1 = f, .i2 = *(uint8_t *)GP(ARG(4)) != 0};
+        read_float_biquad(&k, ARG(4));
+        submit(&k);
+    }
+    au_unlock();
+}
+HLE(_ZN2nn5audio32SetSplitterBiquadFilterParameterEPNS0_12SplitterTypeEiPNS0_10SubMixTypeEiRKNS0_22TBiquadFilterParameterIfEE) { set_split_biquad(c); }
+HLE(_ZN2nn5audio32SetSplitterBiquadFilterParameterEPNS0_12SplitterTypeEiPNS0_12FinalMixTypeEiRKNS0_22TBiquadFilterParameterIfEE) { set_split_biquad(c); }
+
 /* ---- the device sink: AddDeviceSink(config, DeviceSinkType*, FinalMixType*, const int8* input, int count, name) - */
 HLE(_ZN2nn5audio13AddDeviceSinkEPNS0_19AudioRendererConfigEPNS0_14DeviceSinkTypeEPNS0_12FinalMixTypeEPKaiPKc) {
     au_lock();
@@ -1615,7 +2086,7 @@ HLE(_ZN2nn5audio16AcquireVoiceSlotEPNS0_19AudioRendererConfigEPNS0_9VoiceTypeEii
     v->channels = (int)ARG(3) < 1 ? 1 : (int)ARG(3) > MAX_CH ? MAX_CH : (int)ARG(3);
     v->format = (int)ARG(4);
     v->param = ARG(6);
-    if (v->param && ARG(7) >= 32) memcpy(v->coefs, GP(v->param), 32);
+    if (v->param && ARG(7) >= 32 && hos_guest_range(v->param, 32)) memcpy(v->coefs, GP(v->param), 32);   /* (longshot) */
     v->volume = 1.0f;
     v->pitch = 1.0f;
     v->state = PLAY_STOPPED;
@@ -1716,10 +2187,8 @@ HLE(_ZN2nn5audio29SetVoiceBiquadFilterParameterEPNS0_9VoiceTypeEiRKNS0_22TBiquad
     Voice *v = voice_of(ARG(0));
     const int f = (int)ARG(1);
     if (v && f >= 0 && f < 2 && ARG(2)) {
-        const uint64_t p = ARG(2);
-        Cmd k = {.op = OP_VOICE_BIQUAD, .idx = (int)(v - voices), .i0 = f, .i1 = *(uint8_t *)GP(p) != 0};
-        memcpy(k.b, GP(p + 4), sizeof k.b);
-        memcpy(k.a, GP(p + 16), sizeof k.a);
+        Cmd k = {.op = OP_VOICE_BIQUAD, .idx = (int)(v - voices), .i0 = f, .i1 = *(uint8_t *)GP(ARG(2)) != 0};
+        read_float_biquad(&k, ARG(2));
         submit(&k);
     }
     au_unlock();
@@ -1737,10 +2206,13 @@ HLE(_ZN2nn5audio17SetVoicePlayStateEPNS0_9VoiceTypeENS1_9PlayStateE) {
     au_unlock();
 }
 HLE(_ZN2nn5audio16AppendWaveBufferEPNS0_9VoiceTypeEPKNS0_10WaveBufferE) {
+    if (hos_pad_speaker_active()) hos_audio_source_load_async();
     au_lock();
     Voice *v = voice_of(ARG(0));
     int ok = 0;
-    if (v && v->nwb + v->pending_wb < MAX_WB) {
+    WB checked = {0};
+    if (hos_guest_range(ARG(1), 0x30)) checked = read_wb(ARG(1));
+    if (v && v->nwb + v->pending_wb < MAX_WB && hos_guest_range(ARG(1), 0x30) && wb_in_guest(&checked)) {
         {   /* HOS_AUDIO_WB_DUMP=<dir>: the first 40 wave buffers' data and the voice's coefficients (debugging) */
             static const char *dir;
             static int init, nd;
@@ -1758,7 +2230,12 @@ HLE(_ZN2nn5audio16AppendWaveBufferEPNS0_9VoiceTypeEPKNS0_10WaveBufferE) {
                 }
             }
         }
-        const Cmd k = {.op = OP_VOICE_APPEND, .idx = (int)(v - voices), .wbp = ARG(1), .wb = read_wb(ARG(1))};
+        Cmd k = {.op = OP_VOICE_APPEND, .idx = (int)(v - voices), .wbp = ARG(1), .wb = checked};   /* (as checked) */
+        uint32_t crc = 0;
+        k.i0 = !hos_pad_speaker_active() ? -1 : !hos_audio_source_ready() ? AUDIO_SOURCE_NONE
+                 : hos_audio_source_of(k.wb.buffer, &crc);   /* (the sound's class, by the archive its samples lie in) */
+        if (k.i0 > AUDIO_SOURCE_NONE && hos_audio_source_trace())
+            hos_log("audio: voice %d plays %08x: %s", k.idx, crc, hos_audio_source_name(k.i0));
         v->pending_wb++;
         submit(&k);
         ok = 1;
@@ -1800,59 +2277,128 @@ HLE(_ZN2nn5audio25GetVoicePlayedSampleCountEPKNS0_9VoiceTypeE) {
 }
 HLE(_ZN2nn5audio20IsVoiceDroppedFlagOnEPKNS0_9VoiceTypeE) { RET(0); }
 
-/* ---- effects: the ones not processed are accepted (the dry signal goes through) ------------------------------- */
-/* (raiders, T18) AddAux(config, AuxType*, mix, void* send, void* return, size_t): a handle and its state (aux below) */
+/* ---- Aux API --------------------------------------------------------------------------------------------------- */
 static Aux *aux_of(uint64_t obj) {
     const int i = get_handle(obj, K_AUX);
-    return i >= 0 && i < MAX_AUX && auxes[i].used ? &auxes[i] : NULL;
+    return i >= 0 && i < MAX_EFFECTS && auxes[i].used && !auxes[i].released ? &auxes[i] : NULL;
 }
 static void add_aux(Ctx *c) {
     au_lock();
     int e = 0;
-    while (e < MAX_AUX && auxes[e].used) e++;
+    while (e < MAX_EFFECTS && auxes[e].used) e++;
     const int m = mix_index(ARG(2));
-    if (e < MAX_AUX) {   /* (out of slots: no handle, the setters then do nothing; the sound is the same) */
-        memset(&auxes[e], 0, sizeof auxes[e]);
-        auxes[e].used = 1, auxes[e].mix = m;
-        for (int k = 0; k < MAX_CH; k++) auxes[e].in[k] = auxes[e].out[k] = (int8_t)k;
-        put_handle(ARG(1), K_AUX, e);
+    const uint64_t bytes = ARG(5);
+    if (e == MAX_EFFECTS || m < 0 || !ARG(1) || !ARG(3) || !ARG(4) ||
+        bytes < 128 + FRAME * sizeof(int32_t) || bytes > INT32_MAX ||
+        (ARG(3) < ARG(4) ? ARG(4) - ARG(3) : ARG(3) - ARG(4)) < bytes) {
+        au_unlock();
+        RET(0x1A9 << 9 | 153);
+        return;
     }
+    Aux *a = &auxes[e];
+    memset(a, 0, sizeof *a);
+    a->used = a->enabled = 1;
+    a->mix = m;
+    a->order = ++effect_order;
+    a->sample_count = (int)(((bytes - 128) / sizeof(int32_t)) & ~15ULL) / FRAME * FRAME;
+    memset(GP(ARG(3)), 0, (size_t)bytes);
+    memset(GP(ARG(4)), 0, (size_t)bytes);
+    a->send.data = (int32_t *)GP(ARG(3) + 128);
+    a->ret.data = (int32_t *)GP(ARG(4) + 128);
+    put_handle(ARG(1), K_AUX, e);
+    const Cmd k = {.op = OP_AUX_ENABLE, .idx = e, .i0 = 1};
+    submit(&k);
+    AUT("audio: aux %d on mix %d, %d samples", e, m, a->sample_count);
     au_unlock();
-    AUT("audio: aux %d on mix %d", e < MAX_AUX ? e : -1, m);
     RET(0);
 }
 HLE(_ZN2nn5audio6AddAuxEPNS0_19AudioRendererConfigEPNS0_7AuxTypeEPNS0_10SubMixTypeEPvS7_m) { add_aux(c); }
 HLE(_ZN2nn5audio6AddAuxEPNS0_19AudioRendererConfigEPNS0_7AuxTypeEPNS0_12FinalMixTypeEPvS7_m) { add_aux(c); }
-HLE(_ZN2nn5audio12IsAuxEnabledEPKNS0_7AuxTypeE) { Aux *a = aux_of(ARG(0)); RET(a ? a->enabled : 0); }
+static void remove_aux(Ctx *c) {
+    au_lock();
+    Aux *a = aux_of(ARG(1));
+    if (a) {
+        a->released = 1;
+        const Cmd k = {.op = OP_AUX_RELEASE, .idx = (int)(a - auxes)};
+        submit(&k);
+    }
+    au_unlock();
+}
+HLE(_ZN2nn5audio9RemoveAuxEPNS0_19AudioRendererConfigEPNS0_7AuxTypeEPNS0_10SubMixTypeE) { remove_aux(c); }
+HLE(_ZN2nn5audio9RemoveAuxEPNS0_19AudioRendererConfigEPNS0_7AuxTypeEPNS0_12FinalMixTypeE) { remove_aux(c); }
 HLE(_ZN2nn5audio13SetAuxEnabledEPNS0_7AuxTypeEb) {
     au_lock();
     Aux *a = aux_of(ARG(0));
-    if (a) a->enabled = (int)(ARG(1) & 1);
+    if (a) {
+        a->enabled = (int)ARG(1) & 1;
+        const Cmd k = {.op = OP_AUX_ENABLE, .idx = (int)(a - auxes), .i0 = a->enabled};
+        submit(&k);
+    }
+    au_unlock();
+}
+HLE(_ZN2nn5audio12IsAuxEnabledEPKNS0_7AuxTypeE) {
+    au_lock();
+    const Aux *a = aux_of(ARG(0));
+    RET(a ? a->enabled : 0);
+    au_unlock();
+}
+HLE(_ZN2nn5audio14IsAuxRemovableEPKNS0_7AuxTypeE) {
+    au_lock();
+    const Aux *a = aux_of(ARG(0));
+    RET(a && !a->enabled && !a->active_enabled);
     au_unlock();
 }
 HLE(_ZN2nn5audio17SetAuxInputOutputEPNS0_7AuxTypeEPKaS4_i) {
     au_lock();
     Aux *a = aux_of(ARG(0));
-    const int n = (int)ARG(3) < 0 ? 0 : (int)ARG(3) > MAX_CH ? MAX_CH : (int)ARG(3);
-    if (a) {
-        for (int k = 0; k < n; k++) a->in[k] = *(int8_t *)GP(ARG(1) + k), a->out[k] = *(int8_t *)GP(ARG(2) + k);
+    int n = (int)ARG(3);
+    if (a && a->mix >= 0 && n >= 0 && n <= MAX_BUF && (n == 0 || (ARG(1) && ARG(2)))) {
+        if (n > mixes[a->mix].buffers) n = mixes[a->mix].buffers;
+        Cmd k = {.op = OP_AUX_MAP, .idx = (int)(a - auxes), .i0 = n};
+        if (n) {
+            memcpy(k.in, GP(ARG(1)), (size_t)n);
+            memcpy(k.out, GP(ARG(2)), (size_t)n);
+        }
         a->n = n;
+        memcpy(a->in, k.in, (size_t)n);
+        memcpy(a->out, k.out, (size_t)n);
+        submit(&k);
     }
     au_unlock();
 }
-static void remove_aux(Ctx *c) {
+HLE(_ZN2nn5audio17GetAuxInputOutputEPKNS0_7AuxTypeEPaS4_Pii) {
     au_lock();
-    Aux *a = aux_of(ARG(1));
-    if (a) a->used = 0;
-    if (ARG(1)) G64(ARG(1)) = 0;
+    const Aux *a = aux_of(ARG(0));
+    int n = a ? a->n : 0;
+    if (n > (int)ARG(4)) n = (int)ARG(4);
+    if (n < 0) n = 0;
+    if (n && ARG(1) && ARG(2)) {
+        memcpy(GP(ARG(1)), a->in, (size_t)n);
+        memcpy(GP(ARG(2)), a->out, (size_t)n);
+    }
+    if (ARG(3)) G32(ARG(3)) = n;
     au_unlock();
 }
-HLE(_ZN2nn5audio9RemoveAuxEPNS0_19AudioRendererConfigEPNS0_7AuxTypeEPNS0_10SubMixTypeE) { remove_aux(c); }
-HLE(_ZN2nn5audio9RemoveAuxEPNS0_19AudioRendererConfigEPNS0_7AuxTypeEPNS0_12FinalMixTypeE) { remove_aux(c); }
-HLE(_ZN2nn5audio14IsAuxRemovableEPKNS0_7AuxTypeE) { RET(1); }
-HLE(_ZN2nn5audio17ReadAuxSendBufferEPNS0_7AuxTypeEPii) { RET(0); }
-HLE(_ZN2nn5audio20WriteAuxReturnBufferEPNS0_7AuxTypeEPKii) { RET((int)ARG(2)); }
-HLE(_ZN2nn5audio17GetAuxSampleCountEPKNS0_7AuxTypeE) { RET(0); }
+HLE(_ZN2nn5audio17ReadAuxSendBufferEPNS0_7AuxTypeEPii) {
+    au_lock();
+    Aux *a = aux_of(ARG(0));
+    RET(a && ARG(1) ? aux_ring_read(&a->send, (int32_t *)GP(ARG(1)), (int)ARG(2)) : 0);
+    au_unlock();
+}
+HLE(_ZN2nn5audio20WriteAuxReturnBufferEPNS0_7AuxTypeEPKii) {
+    au_lock();
+    Aux *a = aux_of(ARG(0));
+    RET(a && ARG(1) ? aux_ring_write(&a->ret, (const int32_t *)GP(ARG(1)), (int)ARG(2)) : 0);
+    au_unlock();
+}
+HLE(_ZN2nn5audio17GetAuxSampleCountEPKNS0_7AuxTypeE) {
+    au_lock();
+    const Aux *a = aux_of(ARG(0));
+    RET(a ? a->sample_count : 0);  /* allocation capacity, not the number currently waiting to be read */
+    au_unlock();
+}
+
+/* ---- other effects --------------------------------------------------------------------------------------------- */
 HLE(_ZN2nn5audio17IsReverbRemovableEPKNS0_10ReverbTypeE) { RET(1); }
 HLE(_ZN2nn5audio22IsBufferMixerRemovableEPKNS0_15BufferMixerTypeE) { RET(1); }
 HLE(_ZN2nn5audio22IsI3dl2ReverbRemovableEPKNS0_15I3dl2ReverbTypeE) { RET(1); }
@@ -1865,6 +2411,7 @@ HLE(_ZN2nn5audio23IsLightLimiterRemovableEPKNS0_16LightLimiterTypeE) { RET(1); }
 HLE(_ZN2nn5audio16IsDelayRemovableEPKNS0_9DelayTypeE) { RET(1); }
 HLE(_ZN2nn5audio21IsCompressorRemovableEPKNS0_14CompressorTypeE) { RET(1); }
 HLE(_ZN2nn5audio18IsCaptureRemovableEPKNS0_11CaptureTypeE) { RET(1); }
+
 
 /* ---- the light limiter on the final mix: input gain, then a peak limiter at the threshold, then output gain ---- */
 HLE(_ZN2nn5audio24SetLightLimiterInputGainEPNS0_16LightLimiterTypeEf) { lim_in = farg(c, 0); AUT("audio: limiter input gain %.3f", lim_in); }
@@ -1892,9 +2439,9 @@ static void add_reverb(Ctx *c) {
     Reverb *rv = &reverbs[e];
     memset(rv, 0, sizeof *rv);
     rv->used = 1;
+    rv->order = ++effect_order;
     rv->mix = m;
-    rv->seq = effect_seq++;   /* (raiders) */
-    rv->buffer = ARG(2);
+    rv->buffer = ARG(2);   /* ((raiders, T18) remove_reverb gives it back) */
     rv->n = (int)ARG(5) > MAX_CH ? MAX_CH : (int)ARG(5);
     for (int k = 0; k < MAX_CH; k++) rv->in[k] = rv->out[k] = (int8_t)k;
     /* the I3DL2 defaults */
@@ -1986,28 +2533,6 @@ static void remove_reverb(Ctx *c) {
 HLE(_ZN2nn5audio17RemoveI3dl2ReverbEPNS0_19AudioRendererConfigEPNS0_15I3dl2ReverbTypeEPNS0_10SubMixTypeE) { remove_reverb(c); }
 HLE(_ZN2nn5audio17RemoveI3dl2ReverbEPNS0_19AudioRendererConfigEPNS0_15I3dl2ReverbTypeEPNS0_12FinalMixTypeE) { remove_reverb(c); }
 
-/* ---- (raiders, T18) splitter destinations' biquad filters ---------------------------------------------------------
-   SetSplitterBiquadFilterParameter(SplitterType*, int destination, mix, int filter, TBiquadFilterParameter<float> const&):
-   queued like the splitter's volumes. The game clears both filters (an all-zero parameter) each time it sets a
-   destination (0x83597dfc, 0x83597e1c). */
-static void set_split_biquad(Ctx *c) {
-    au_lock();
-    const int d = (int)ARG(1), f = (int)ARG(3);
-    if (splitter_of(ARG(0)) && d >= 0 && d < MAX_SPLIT_DESTS && f >= 0 && f < 2 && ARG(4)) {
-        const uint64_t p = ARG(4);
-        Cmd k = {.op = OP_SPLIT_BIQUAD, .idx = splitter_index(ARG(0)), .i0 = d, .i1 = f, .i2 = *(uint8_t *)GP(p) != 0};
-        memcpy(k.b, GP(p + 4), sizeof k.b);
-        memcpy(k.a, GP(p + 16), sizeof k.a);
-        submit(&k);
-        static int logged;
-        if (k.i2 && logged++ < 8)
-            AUT("audio: splitter %d destination %d biquad %d: b %.3f %.3f %.3f a %.3f %.3f", k.idx, d, f, k.b[0], k.b[1],
-                k.b[2], k.a[0], k.a[1]);
-    }
-    au_unlock();
-}
-HLE(_ZN2nn5audio32SetSplitterBiquadFilterParameterEPNS0_12SplitterTypeEiPNS0_10SubMixTypeEiRKNS0_22TBiquadFilterParameterIfEE) { set_split_biquad(c); }
-HLE(_ZN2nn5audio32SetSplitterBiquadFilterParameterEPNS0_12SplitterTypeEiPNS0_12FinalMixTypeEiRKNS0_22TBiquadFilterParameterIfEE) { set_split_biquad(c); }
 
 /* ---- (raiders, T18) delay: AddDelay(config, DelayType*, void* buffer, size_t size, mix, TimeSpan maxDelay, int channels)
    -> Result (the game checks it is 0: 0x83580bec). The line is ours (malloc'd), the game's buffer is given back by the
@@ -2036,7 +2561,7 @@ static void add_delay(Ctx *c) {
     }
     Delay *d = &delays[e];
     memset(d, 0, sizeof *d);
-    d->used = 1, d->mix = m, d->n = n, d->line = line, d->cap = cap, d->seq = effect_seq++, d->buffer = ARG(2);
+    d->used = 1, d->mix = m, d->n = n, d->line = line, d->cap = cap, d->order = ++effect_order, d->buffer = ARG(2);
     for (int k = 0; k < MAX_CH; k++) d->in[k] = d->out[k] = (int8_t)k;
     d->in_gain = 1.0f, d->dry = 1.0f, d->wet = 1.0f;
     d->max_ns = d->time_ns = max_ns;
@@ -2129,7 +2654,7 @@ static void add_biquad(Ctx *c) {
     }
     Biquad *q = &biquads[e];
     memset(q, 0, sizeof *q);
-    q->used = 1, q->mix = m, q->seq = effect_seq++, q->b[0] = 1.0f;   /* (a new filter passes its input as it is) */
+    q->used = 1, q->mix = m, q->order = ++effect_order, q->b[0] = 1.0f;   /* (a new filter passes its input as it is) */
     for (int k = 0; k < MAX_CH; k++) q->in[k] = q->out[k] = (int8_t)k;
     put_handle(ARG(1), K_BIQUAD, e);
     au_unlock();

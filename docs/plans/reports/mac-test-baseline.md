@@ -125,3 +125,58 @@ it there") does not hold:
 - `nx2/test_insn.py` and `nx2/test_leaf.py` are marked **"Windows only (as written)"**, not "Deck only". The reason is
   above.
 - `tests/run_all.py` is unchanged (no Mac skip key exists; see "Game-free suite").
+
+## The synced tree (T22d, 2026-11-24)
+
+After the merge of `longshot/main` `8aa5ab87` (`docs/plans/reports/T22d-longshot-sync.md`). The suite is Longshot's now, so
+its size changed; **this section is the reference for later tasks**, not the table above.
+
+| Run | Command | Passed | Failed | Skipped | Wall time |
+|---|---|---|---|---|---|
+| Synced, T22d session 1 | `LONGSHOT_VULKAN_HEADERS=/opt/homebrew/include LONGSHOT_SPIRV_HEADERS=/opt/homebrew/include .venv/bin/python -I -B tests/run_all.py --jobs 4` | 915 | 72 | 23 | 1,324 s |
+| **Synced, final (T22d session 4, 2026-11-26, `7758253f`)** | the same | **925** | **62** | **23** | 1,290 s |
+
+**The final numbers (the reference for later tasks):** 925 passed, 62 failed, 23 skipped, 1,010 checks
+(`work/t22d/suite_session4.log`). The 62 are the plain-Longshot list below, name for name (**verified**: `comm` of the
+unique failing names against session 2's `suite_step4.log` leaves only `test_env_on` and `test_capture_pool_refresh`, which
+pass now). No other failure.
+
+(The header variables were renamed with the rest: `HOOKSHOT_*` became `LONGSHOT_*`. The log is `work/t22d/suite_final.log`.)
+
+**Every failure explained** (each **verified**, by running the same checks on an unmodified checkout of `8aa5ab87`,
+`work/t22d/suite_longshot_subset.log`):
+
+- **62 fail on plain Longshot too, on this Mac.** By the first telling line of each (`work/t22d/suite_longshot_subset.log`):
+  - Linux-only headers or calls: `test_pipeline_play_cache`, `test_pipeline_cache_save`, `test_prof_symbols` (`link.h`),
+    `test_audio_output_preferences`, `test_audio_source_load`, `test_control` (`SOCK_CLOEXEC`), `test_crash_dialog` (`pipe2`),
+    `test_crash_record` (`ucontext`), `test_fsr4_own_cache`, `test_game_layout`, `test_mods_list`, `test_oot_barrier`,
+    `test_oot_state_tap`, `test_options_path`, `test_pcache_header_read`, `test_pipeline_cache_file` (`posix_fallocate`),
+    `test_posix_cv_wake` (`linux/futex.h`), `test_preview_save`, `test_settings_atomic` (`host/posix/win32_posix.c` needs Linux);
+  - `/proc` and Linux memory reads: `test_mem_gate`, `test_mem_gate_children`, `test_low_memory_notice`, `test_split_giants`;
+  - macOS's temp folder behind a symbolic link: `test_program_cache_cleanup`, `test_longshot_ctl`, `test_longshot_launch`,
+    `test_nonuniform_image_arrays`, `test_program_cache_one_variant`, and `test_appimage_source_headers` as in T02;
+  - the ASan hang of T02 (timeouts or 300 s): `test_seed_reader`, `test_program_cache_reader`, `test_vram_compact`,
+    `test_perf_report`; timeouts at 600 s also in `test_audio_source`, `test_heart_containers`, `test_obj_cache_size`;
+  - Longshot's own fixtures that no longer match its sources, or Apple clang's stricter warnings: `test_amd_subgroup_profiles`,
+    `test_shader_profile_caps` (`driverVersion`), `test_crt_options`, `test_menu_text_field` (`preview_locked`), `test_flat_map`,
+    `test_menu_save_atomic`, `test_mirror_trim`, `test_pads_after_menu`, `test_rdna2_mesh_only`, `test_readback_timeout_source`,
+    `test_target_image_reuse`, `test_report_run`, `test_reshade_fx`, `test_vibration_menu`, `test_thinlto_tls` (clang++ abort),
+    `test_dev_packs`, `test_link_skip`;
+  - Linux tooling or containers: `test_appimage_package_retry`, `test_checks_container`, `test_job_queue`,
+    `test_pipeline_share`, `test_pipeline_tour`, `test_profile_report_names`, `test_rumble_menu`, `test_sim_turf_settings`,
+    `test_tracy_funcs`.
+- **10 are ours, and wait for step 4** (each tests a Raiders fix whose code went with Longshot's side of a shared file):
+  `test_as_submitted` (T17a), `test_pool_list_all` (T17b), `test_frame_log_offscreen` (T17), `test_audio_effects` (T18),
+  `test_movie_tls_slots` (T19), `test_pgo_posix` (T22: dropped for Longshot's `pgo_rt.c` once confirmed on the Deck, the test
+  with it), `test_raiders_time` (T22b), `test_raiders_default_skip` (`gpu-hang-level-load`), `test_stall_watch`, and
+  `test_ub_index` (`level-lag-and-smear`). Step 4 makes each pass or removes it with its fix.
+- **After step 4 (T22d session 2, 2026-11-25):** `923 passed, 64 failed, 23 skipped in 1319 s` (`work/t22d/suite_step4.log`,
+  the same command). The ten above are gone: nine pass, `test_pgo_posix` was removed with `host/posix/pgo_posix.c` (Longshot's
+  `pgo_rt.c` does it). Of the 64, 62 are the plain-Longshot list above, name for name; `test_env_on` and
+  `test_capture_pool_refresh` were new and are fixed (`477ccf6c`, `fac5d680`; each passes alone). The new
+  `tests/test_raiders_occ_held.py` passes. Step 5 (session 4) ran the suite again: the final row of the table above.
+- `test_sampler_admission` failed on plain Longshot's run and passed here: a concurrency check, flaky on this Mac
+  (**inferred**: it asserts a single create across threads).
+
+`scripts/dev/mac_setup.sh` was not re-run after the merge (refused by the session's permission check), so `liba64emit` is
+the pre-merge build; no check above fails for that reason (**verified**: none of the 72 is a lifter emitter check).

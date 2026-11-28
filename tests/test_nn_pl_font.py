@@ -30,6 +30,9 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define RET(v) (c->x[0] = (uint64_t)(v))
 #define GP(a) ((void *)(uintptr_t)(a))
 #define G64(a) (*(uint64_t *)GP(a))
+/* ((T22d) host/hos.h's marked guest writes, as plain ones here) */
+#define hos_guest_copy(a, src, n) memcpy(GP(a), (src), (n))
+#define hos_guest_fill(a, v, n) memset(GP(a), (v), (n))
 void hos_log(const char *fmt, ...);
 uint64_t hos_sys_alloc(uint64_t size, uint64_t align);
 '''
@@ -160,7 +163,7 @@ def main():
     text = host_font.source()
     check("const unsigned hos_builtin_font_size = %d;" % len(font) in text, "the generated file's size is the font's")
     check(font[:4] == b"\x00\x01\x00\x00", "the included font starts with the TrueType signature")
-    with tempfile.TemporaryDirectory(prefix="hookshot-pl-font-") as folder:
+    with tempfile.TemporaryDirectory(prefix="longshot-pl-font-") as folder:
         out = Path(folder) / "host_font.c"
         host_font.write(str(out))
         stamp = out.stat().st_mtime_ns
