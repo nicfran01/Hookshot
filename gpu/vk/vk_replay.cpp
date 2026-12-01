@@ -24,6 +24,9 @@
 #include <functional>
 #include <exception>
 #include <thread>
+#ifdef __linux__
+#include <pthread.h>   // ((raiders) pthread_getname_np: RX_VK_LOG_SETTLE's slots)
+#endif
 #include <string>
 #include <map>
 #include <unordered_map>
@@ -3126,7 +3129,139 @@ bool per_queue_fences_off() {
     static const bool v = getenv("RX_VK_PER_QUEUE_FENCES") && atoi(getenv("RX_VK_PER_QUEUE_FENCES")) == 0;
     return v;
 }
-std::mutex sync_order_mu;   // (before replay_mu, always; all of the order's state: qruns, burst_*)
+// ---- (raiders, T22c session 4) RX_VK_LOG_SETTLE=1: sync_order_mu timed, by thread: how often each takes it, how long it
+// waits for it and holds it, and how long the others waited while it held it; with the readbacks' looks at the stopped
+// queues (invalidate: which of sync_settle_met's two reasons, how long, whether the look let anything on). In the log with
+// the readbacks line, every 3000 readbacks. A thread's slot is named by the tag of the line that first names it ("[hos
+// <thread>] vk: settle log: slot N"). Off, the lock is a plain std::mutex's but for one load of a flag ----
+bool settle_log_on() {   // (read at the first lock, after the host has read longshot_env.txt and HOS_ENV_FILE)
+    static const bool v = env_on("RX_VK_LOG_SETTLE");
+    return v;
+}
+struct OrderMuSlot {
+    std::atomic<int64_t> locks{0}, contended{0}, wait_ns{0}, wait_max_ns{0}, hold_ns{0}, hold_max_ns{0}, holds_2ms{0},
+        held_up_ns{0}, tries{0}, tries_failed{0};
+};
+constexpr int kOrderMuSlots = 64;
+OrderMuSlot order_mu_slots[kOrderMuSlots];
+std::atomic<int> order_mu_nslots{0};
+thread_local int order_mu_me = -1;
+thread_local int64_t order_mu_last_wait_ns = 0;   // (this thread's last wait for sync_order_mu: the settle's share of a look)
+int64_t settle_now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+int order_mu_slot() {
+    if (order_mu_me >= 0) return order_mu_me;
+    const int n = order_mu_nslots.fetch_add(1, std::memory_order_relaxed);
+    order_mu_me = n < kOrderMuSlots ? n : kOrderMuSlots - 1;   // (past 64 threads, they share the last slot)
+    char os[32] = "";
+#ifdef __linux__
+    pthread_getname_np(pthread_self(), os, sizeof os);
+#endif
+    logf("vk: settle log: slot %d (os name %s)", order_mu_me, os);
+    return order_mu_me;
+}
+void atomic_max(std::atomic<int64_t>& a, int64_t v) {
+    for (int64_t c = a.load(std::memory_order_relaxed); v > c && !a.compare_exchange_weak(c, v, std::memory_order_relaxed);) {
+    }
+}
+/// sync_order_mu's type: std::mutex, timed under RX_VK_LOG_SETTLE (lock_guard and unique_lock take it as they took the mutex)
+class OrderMutex {
+    std::mutex m;
+    std::atomic<int> holder{-1};   // (the slot holding it, for the waiters' held_up_ns)
+    int64_t since = 0;             // (when the holder got it; the holder's alone)
+    void got(int me, int64_t t) {
+        holder.store(me, std::memory_order_release);
+        since = t;
+        order_mu_slots[me].locks.fetch_add(1, std::memory_order_relaxed);
+    }
+public:
+    void lock() {
+        if (!settle_log_on()) return m.lock();
+        const int me = order_mu_slot();
+        const int64_t t0 = settle_now_ns();
+        int64_t waited = 0;
+        if (!m.try_lock()) {
+            const int h = holder.load(std::memory_order_acquire);
+            m.lock();
+            waited = settle_now_ns() - t0;
+            OrderMuSlot& s = order_mu_slots[me];
+            s.contended.fetch_add(1, std::memory_order_relaxed);
+            s.wait_ns.fetch_add(waited, std::memory_order_relaxed);
+            atomic_max(s.wait_max_ns, waited);
+            if (h >= 0) order_mu_slots[h].held_up_ns.fetch_add(waited, std::memory_order_relaxed);
+        }
+        order_mu_last_wait_ns = waited;
+        got(me, t0 + waited);
+    }
+    bool try_lock() {
+        if (!settle_log_on()) return m.try_lock();
+        const int me = order_mu_slot();
+        order_mu_slots[me].tries.fetch_add(1, std::memory_order_relaxed);
+        if (!m.try_lock()) {
+            order_mu_slots[me].tries_failed.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        got(me, settle_now_ns());
+        return true;
+    }
+    void unlock() {
+        if (settle_log_on()) {
+            const int me = holder.exchange(-1, std::memory_order_acq_rel);
+            const int64_t held = settle_now_ns() - since;
+            if (me >= 0) {
+                OrderMuSlot& s = order_mu_slots[me];
+                s.hold_ns.fetch_add(held, std::memory_order_relaxed);
+                atomic_max(s.hold_max_ns, held);
+                if (held >= 2000000) s.holds_2ms.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        m.unlock();
+    }
+};
+// (the readbacks' looks, by why sync_settle_met looked: 0 a stopped queue's wait on an event in guest memory alone, 1 a CPU
+// signal since the last look alone, 2 both, 3 neither when read before the call (the state changed meanwhile))
+struct SettleWhy {
+    std::atomic<int64_t> looks{0}, ns{0}, lock_wait_ns{0}, let_on_looks{0}, let_on{0}, long_looks{0};
+};
+SettleWhy settle_why[4];
+std::atomic<int64_t> settle_skipped{0};   // (readbacks that found queues stopped and took no look)
+std::atomic<int64_t> settle_late_skipped{0};   // (looks left out for a range read late: settle_late_skips)
+thread_local int64_t settle_let_on = 0;   // (sync_settle: the queues its last look let on)
+const char* const settle_why_name[4] = {"memory event alone", "CPU signal alone", "both", "neither (changed)"};
+void settle_log_write(int64_t presents) {
+    static int64_t last_presents = 0;
+    const int64_t frames = std::max<int64_t>(1, presents - last_presents);
+    last_presents = presents;
+    for (int i = 0; i < 4; i++) {
+        SettleWhy& w = settle_why[i];
+        const int64_t n = w.looks.exchange(0);
+        const int64_t ns = w.ns.exchange(0), lw = w.lock_wait_ns.exchange(0), lo = w.let_on_looks.exchange(0), l = w.let_on.exchange(0),
+                      lg = w.long_looks.exchange(0);
+        if (n)
+            logf("vk: settle log: readback looks (%s): %lld in %lld presents, %.3f ms each, of it the lock's wait %.3f ms, %.2f ms a "
+                 "present in all; %lld of them 2 ms or more; %lld let something on (%lld submissions)",
+                 settle_why_name[i], (long long)n, (long long)frames, ns / (double)n / 1e6, lw / (double)n / 1e6, ns / (double)frames / 1e6,
+                 (long long)lg, (long long)lo, (long long)l);
+    }
+    logf("vk: settle log: readbacks with queues stopped and no look: %lld; looks left out for a range read late (RX_VK_SETTLE_LATE): %lld",
+         (long long)settle_skipped.exchange(0), (long long)settle_late_skipped.exchange(0));
+    const int slots = std::min(order_mu_nslots.load(), kOrderMuSlots);
+    for (int i = 0; i < slots; i++) {
+        OrderMuSlot& s = order_mu_slots[i];
+        const int64_t n = s.locks.exchange(0), c = s.contended.exchange(0), w = s.wait_ns.exchange(0), wm = s.wait_max_ns.exchange(0),
+                      h = s.hold_ns.exchange(0), hm = s.hold_max_ns.exchange(0), h2 = s.holds_2ms.exchange(0), up = s.held_up_ns.exchange(0),
+                      t = s.tries.exchange(0), tf = s.tries_failed.exchange(0);
+        if (!n && !t) continue;
+        logf("vk: settle log: sync_order_mu slot %d: %lld locks (%.2f a present), %lld waited, %.3f ms each (most %.2f), %.2f ms a "
+             "present; held %.3f ms each (most %.2f), %.2f ms a present, %lld holds of 2 ms or more; others waited %.2f ms a present "
+             "behind it; tries %lld, %lld failed",
+             i, (long long)n, n / (double)frames, (long long)c, c ? w / (double)c / 1e6 : 0.0, wm / 1e6, w / (double)frames / 1e6,
+             n ? h / (double)n / 1e6 : 0.0, hm / 1e6, h / (double)frames / 1e6, (long long)h2, up / (double)frames / 1e6, (long long)t,
+             (long long)tf);
+    }
+}
+OrderMutex sync_order_mu;   // (before replay_mu, always; all of the order's state: qruns, burst_*. (raiders) OrderMutex: RX_VK_LOG_SETTLE)
 bool sync_waits_on() {
     return !async_on() && !dump_on();
 }
@@ -3146,10 +3281,12 @@ void sync_settle() {
 #endif
     if (!blocked_n.load()) return;
     std::lock_guard lk(sync_order_mu);
+    const int64_t resumed = st_resumed;   // (raiders, RX_VK_LOG_SETTLE: what this look lets on)
     burst_begin(0);
     schedule();
     burst_end();
     update_blocked();
+    settle_let_on = st_resumed - resumed;
 }
 /// (longshot) The same for a CPU read of GPU results (invalidate): only when the CPU has signalled an event since the
 /// stopped queues were last looked at, which is when one of them can be stopped at a wait that is met with nobody to let it
@@ -3167,6 +3304,22 @@ bool sync_settle_met() {
         return false;
     sync_settle();
     return true;
+}
+/// (raiders, RX_VK_LOG_SETTLE) why sync_settle_met would look now: settle_why's index
+int settle_reason() {
+    const bool mem = ev_wait_in_memory.load(std::memory_order_acquire);
+    const bool sig = ev_cpu_settled.load(std::memory_order_acquire) != ev_cpu_signals.load(std::memory_order_acquire);
+    return mem && sig ? 2 : mem ? 0 : sig ? 1 : 3;
+}
+void settle_note(int why, int64_t t0) {
+    if (why < 0) return;
+    SettleWhy& w = settle_why[why];
+    const int64_t d = settle_now_ns() - t0;
+    w.looks.fetch_add(1, std::memory_order_relaxed);
+    w.ns.fetch_add(d, std::memory_order_relaxed);
+    w.lock_wait_ns.fetch_add(order_mu_last_wait_ns, std::memory_order_relaxed);
+    if (d >= 2000000) w.long_looks.fetch_add(1, std::memory_order_relaxed);
+    if (settle_let_on) w.let_on_looks.fetch_add(1, std::memory_order_relaxed), w.let_on.fetch_add(settle_let_on, std::memory_order_relaxed);
 }
 std::atomic<int> gpu_waiters{0};   // (the game's threads in a wait for the GPU on recorded work of their own queue: GpuWaiter, at wait())
 // (how often the stopped queues were held on past hold_ms for such a wait, and how often they were then made to go at the bound)
@@ -3825,6 +3978,33 @@ bool readback_late_wanted(uint64_t size, bool newest) {
     }();
     return readback_late::wanted(rules, size, newest);
 }
+/// (raiders, T22c session 4) RX_VK_SETTLE_LATE, Raiders' default: a readback of a range the late rule reads without its wait
+/// whoever wrote it (readback_late_wanted's size rule: true for the newest submission's writer and for an older one) takes no
+/// look at the stopped queues first (sync_settle_met). The look is there so that stopped work whose wait is met is recorded and
+/// its write-back known before the lookup; for such a range nothing is waited for either way, and the look only waited for
+/// sync_order_mu, held by the presenting thread's replay or the order thread. On the Steam Deck's T17 route every look was
+/// for a CPU signal, let nothing on, and waited 8-9 ms: 4-5 ms a frame of Raiders' job threads (c60-s4-measure, RX_VK_LOG_SETTLE).
+/// In three interleaved pairs at the same ub level, 45.5-45.7 -> 46.7-52.2 fps; the gear menu the same by pixels, the beach
+/// tutorial's health held, no pop-in found. What changes: the read comes earlier, so the range holds older results (its
+/// write-back 2.5 frames old against 1.2-1.6 with the look's wait): what Raiders does with its 0x3980 bytes is not known.
+/// Unset: on for Raiders, off for Ocarina (not measured there; vk_game_oot, read at each call: set at the renderer's start);
+/// =0 off, =1 on
+bool settle_late_on() {
+    static const int set = [] {
+        const char* e = getenv("RX_VK_SETTLE_LATE");
+        return e && *e ? (int)env_on("RX_VK_SETTLE_LATE") : -1;
+    }();
+    return set >= 0 ? set != 0 : !vk_game_oot.load(std::memory_order_relaxed);
+}
+bool settle_late_skips(uint64_t size) {
+    if (!settle_late_on() || !readback_late_wanted(size, true) || !readback_late_wanted(size, false)) return false;
+    settle_late_skipped.fetch_add(1, std::memory_order_relaxed);
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true))
+        logf("vk: readbacks read late by their size take no look at the stopped queues first (RX_VK_SETTLE_LATE%s)",
+             getenv("RX_VK_SETTLE_LATE") && *getenv("RX_VK_SETTLE_LATE") ? "" : ": Raiders' default");
+    return true;
+}
 /// (longshot) RX_VK_LOG_READBACK_RANGES=1: the readbacks by range, in the log every 3000 calls: how many waited and for how
 /// long, how many had the newest submission as their writer, how many were read without their wait (RX_VK_READBACK_LATE).
 /// How the ranges worth a rule are found on a given PC
@@ -4199,12 +4379,19 @@ void invalidate(uint64_t gpu, uint64_t size) {
             const bool exact = behind && (exact_env == 1 || (exact_env == 2 && size > 0x4000));
             static std::atomic<int64_t> st_early_waits{0}, st_early_ns{0}, st_early_whole{0};   // (RX_VK_READBACK_EARLY)
             static std::atomic<int64_t> st_early_rec{0}, st_early_rec_ns{0}, st_early_rec_late{0};   // (and the waits for the writer's recording first)
+            // (raiders, RX_VK_LOG_SETTLE: why the look below is taken, read before it, and what it cost)
+            const int settle_why_at = settle_log_on() ? settle_reason() : -1;
+            const int64_t settle_t0 = settle_log_on() ? settle_now_ns() : 0;
+            settle_let_on = 0, order_mu_last_wait_ns = 0;
             if (behind0 && !no_catchup) {   // (work handed over may write it back too)
                 if (!unforced) wait_queue_empty();
                 else if (behind) {   // (the render thread: neither, see above; but an exact range)
                     if (exact) wait_queue_empty(), readback_fell_back(3);
                 }
-                else if (sync_settle_met()) settled++;
+                else if (settle_late_skips(size)) {   // (raiders, RX_VK_SETTLE_LATE: read late whoever wrote it, see there)
+                }
+                else if (sync_settle_met()) settled++, settle_note(settle_why_at, settle_t0);
+                else if (settle_log_on() && blocked_n.load()) settle_skipped++;
                 w = !behind || exact;
             }
             const auto w1 = std::chrono::steady_clock::now();
@@ -4313,6 +4500,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
             }
             if (++calls % 3000 == 0) {
                 if (log_ranges) rb_ranges_log();
+                if (settle_log_on()) settle_log_write(presents_now);   // (raiders)
                 const int64_t n = waited.exchange(0);
                 logf("vk: readbacks of GPU results: %lld of 3000 waited for their write-back, %.2f ms each; %lld looked at the "
                      "stopped queues first, %lld waited for their submission's last part (guest memory read in place after theirs), "

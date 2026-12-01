@@ -543,3 +543,305 @@ agree):
   - **Readers:** `summ.py`, `popcount.py`, `triplet.py`, `rbwaits.py`.
   - **Outputs:** `held60.txt`, `prof_summ.txt`, `ab*.out`, the suite logs, the Deck build log, and `eye/`, the
     side-by-side images (game pictures: they stay in `work/`).
+
+## Session 4 (2026-11-30): step 4, the readback's settle (`RX_VK_SETTLE_LATE`, kept)
+
+The lead was chosen by the user: session 3's item 3 ("The next session's starting point", item 1). This is the second
+session of step 4; the stop rule allows three.
+- **Builds:** the Deck had session 3's build at the start (`vk_replay.cpp` md5 `10f13f44…` on both machines, binary newer than
+  the source). Four builds this session, each with the acceptance's build command (`scripts/deck/sync.sh`, then
+  `scripts/deck/build.sh --no-sync` with the acceptance's flags), exit 0, the Deck's `vk_replay.cpp` md5 equal to the Mac's
+  each time:
+  - the counters alone;
+  - the counters and the peek (`RX_VK_SETTLE_PEEK`, reverted);
+  - the counters and `RX_VK_SETTLE_LATE` off by default (the A/B build);
+  - the final one, with `RX_VK_SETTLE_LATE` Raiders' default (`c60-sl-default`).
+- **Runs:** every route run is the acceptance's route command plus `RX_VK_OCC_LOG=1 RX_VK_LOG_READBACK_RANGES=1
+  RX_VK_LOG_SETTLE=1`, from a fresh copy of the seed save (`--user-from`), through `work/t22d/deckrun.sh`
+  (`work/t22c/s4/route.sh`). `HOS_SAMPLE_ALL` was in no run.
+- **The real save:** its `save.dat` md5 was `6030255b7a97b10397ffb41148fad20c` before and after each of the session's 17 runs
+  (`work/t22d/saves.txt`, **verified**).
+- **The CPU idle-state test (C3):** not run. The user did not bring it up this session; the commands are in session 3's
+  section.
+- **Helpers:** `work/t22c/s4/`, not in git.
+
+### Short answer
+
+- **Measured first** (`c60-s4-measure`, a new diag switch `RX_VK_LOG_SETTLE=1`; **verified**):
+  - every readback look at the stopped queues was for the second of `sync_settle_met`'s conditions, a CPU signal since the
+    last look (`ev_cpu_settled != ev_cpu_signals`): 5,333 looks from present 5,400, none for a wait on an event in guest
+    memory;
+  - each look took 8.3 ms, all of it the wait for `sync_order_mu` (8.31 of 8.32 ms): 4.16 ms a present;
+  - **not one look let anything on** (0 submissions in 5,333 looks).
+- **First fix, reverted: the peek** (`RX_VK_SETTLE_PEEK`). It tested the CPU's latest signal values against the stopped
+  waits before taking the mutex. It left out only 29-74 looks a run, because at the readback's moment a signal does meet a
+  stopped wait. That work is then let on by whoever holds the mutex before the readback gets it (**inferred**). No gain.
+- **Second fix, kept as Raiders' default: `RX_VK_SETTLE_LATE`.** A readback of a range that the late rule reads whoever
+  wrote it (Raiders' two 0x3980-byte ranges, session 3) takes no look first.
+  - **Speed:** in three interleaved pairs at the same level (2,204-2,221 ub), off 45.7, 45.5, 45.5 fps against on 52.2,
+    46.7, 50.1: **+4.1 fps on average**.
+  - **p99:** 27.26-27.74 ms off, 23.66-25.07 ms on. The held-60 check's line 3 (p99 under 25 ms) now passes in 2 of the 3 on
+    runs (**verified**).
+  - **The readback's own cost:** 1.62-1.67 ms a call off, 0.01 ms on; 0 looks on.
+  - **Checks:** the gear menu is the same by pixels, the route the same by eye, no pop-in found, the beach health held,
+    and 0 skips and 0 device lost in all 17 runs.
+- **What it changes:** the readback no longer waits about 8 ms behind the replay before it reads, so it reads earlier in
+  the frame and gets older results.
+  - The 0x3980 ranges' write-back is 2.47-2.49 frames old when read, against 1.15-1.56 with the look's wait (**verified**,
+    the `readback ranges` lines).
+  - What Raiders does with these bytes is **unknown**. The picture checks found no effect.
+- **The held-60 check still fails:** slowest 10 s window 458-472 frames on (590 needed), time-log 0.760-0.775 (0.98
+  needed).
+- **The next wait is the order thread.** With the switch on, the Presentation Thread waits 6.1-7.8 ms a present for
+  `sync_order_mu`, held by Longshot's order thread (`sync_watch`, "mkw_vk order"), against 3.3-3.6 ms off (**verified**,
+  the counters).
+
+### The counters (`RX_VK_LOG_SETTLE=1`, measurement only)
+
+- **What is logged:**
+  - `sync_order_mu` became `OrderMutex`, a `std::mutex` that, with the switch on, times each lock by thread: its waits,
+    its holds, and the time others waited while that thread held it;
+  - `invalidate` notes, before its look, which of `sync_settle_met`'s reasons holds, the look's time and its lock wait,
+    and whether `sync_settle` let anything on (`st_resumed` before and after).
+- **Where:** in the log every 3000 readbacks, with the readbacks line. A thread's slot is named by the tag of the line
+  that first names it.
+- **Text-cut tests:** `sync_settle_met`'s text is unchanged. `tests/test_readback_part.py` compiles it, and
+  `tests/test_readback_settle.py` checks `else if (sync_settle_met())` in `invalidate`; both pass. Switch off, the lock
+  costs one load of a flag. The measuring run's 46.2 fps is within the default's spread.
+- **The reader:** `work/t22c/s4/settle.py`, which sums the lines from present 5,400.
+
+**`c60-s4-measure`** (the default build of session 3 plus the counters, from present 5,400, about 10,700 presents):
+
+| Thread | Locks a present | Its waits | Its holds | Others waited behind it |
+|---|---|---|---|---|
+| Presentation Thread | 5.00 | 2,945, 10.3 ms each, 2.85 ms a present | 2.35 ms each (most 46.7), 11.75 ms a present, 8,722 of 2 ms or more | 2.54 ms a present |
+| the order thread (`sync_watch`) | 1.83 (127,000 tries, 107,000 failed) | — | 1.63 ms each (most 24.1), 2.98 ms a present | 4.82 ms a present |
+| the main thread | 5.10 | 9,497, 1.32 ms each, 1.17 ms a present | 0.27 ms each | 0 |
+| the five module workers (the readbacks) | 0.06-0.09 each | every lock waited, 8.2-8.4 ms each, 0.50-0.78 ms a present each | 0.002 ms each | 0 |
+
+- **"Others waited behind it"** is the mean of the 3000-readback groups. Which waiter waited behind which holder is not
+  split (**unknown**). Both the replay and the order thread hold the lock long.
+- **The readbacks:** 5,333 looks, all "CPU signal alone", and 21,357 readbacks found queues stopped and took no look (no
+  signal since the last look).
+
+### The A/B runs (the route, 330 s; columns from 90 s)
+
+| Run | Switch | Mean fps | 1% low | p50 | p95 | p99 | Slowest 10 s window | Slowest time-log window | ub (median) | 0x3980 wait a call, read late | Looks (from 5,400) | Skips / lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `c60-s4-measure` | default (counters) | 46.2 | 29.0 | 22.02 | 25.04 | 27.10 | 439 | 0.759 | 2,223 (high) | 1.35 ms, 32% | 5,333, 8.3 ms | 0 / 0 |
+| `c60-pk-off1` | off | 45.1 | 27.5 | 21.41 | 25.84 | 27.32 | 436 | 0.723 | 2,204 (high) | 1.66 ms, 37% | 5,498, 9.0 ms | 0 / 0 |
+| `c60-pk-on1` | `RX_VK_SETTLE_PEEK=1` | 44.9 | 27.7 | 21.57 | 25.96 | 27.73 | 435 | 0.723 | 2,208 (high) | 1.66 ms, 36% | 5,477, 9.0 ms (74 left out) | 0 / 0 |
+| `c60-pk-off2` | off | 48.2 | 29.4 | 20.44 | 25.04 | 26.70 | 448 | 0.754 | 2,223 (high) | 1.21 ms, 30% | 5,444, 8.0 ms | 0 / 0 |
+| `c60-pk-on2` | `RX_VK_SETTLE_PEEK=1` | 46.6 | 28.7 | 21.96 | 24.76 | 26.49 | 440 | 0.769 | 2,222 (high) | 1.35 ms, 32% | 5,316, 8.3 ms (29 left out) | 0 / 0 |
+| `c60-sl-off1` | off | 45.7 | 27.9 | 21.12 | 25.74 | 27.26 | 440 | 0.730 | 2,213 (high) | 1.62 ms, 36% | 5,423, 8.9 ms | 0 / 0 |
+| `c60-sl-on1` | `RX_VK_SETTLE_LATE=1` | 52.2 | 30.5 | 18.94 | 22.28 | 23.66 | 472 | 0.775 | 2,221 (high) | 0.01 ms, 0% | 0 | 0 / 0 |
+| `c60-sl-off2` | off | 45.5 | 27.7 | 21.26 | 25.88 | 27.55 | 437 | 0.719 | 2,209 (high) | 1.67 ms, 37% | 5,520, 9.0 ms | 0 / 0 |
+| `c60-sl-on2` | `RX_VK_SETTLE_LATE=1` | 46.7 | 28.2 | 21.29 | 23.49 | 25.07 | 458 | 0.760 | 2,206 (high) | 0.01 ms, 0% | 0 | 0 / 0 |
+| `c60-sl-off3` | off | 45.5 | 26.4 | 21.24 | 25.82 | 27.74 | 440 | 0.724 | 2,204 (high) | 1.65 ms, 36% | 5,466, 9.0 ms | 0 / 0 |
+| `c60-sl-on3` | `RX_VK_SETTLE_LATE=1` | 50.1 | 30.4 | 20.04 | 22.72 | 24.33 | 465 | 0.770 | 2,216 (high) | 0.01 ms, 0% | 0 | 0 / 0 |
+| `c60-sl-default` | unset (the final build: on) | 46.7 | 28.9 | 21.27 | 23.48 | 25.09 | 459 | 0.763 | 2,196 (high) | 0.01 ms, 0% | 0 | 0 / 0 |
+
+**How the columns were measured** (**verified**):
+- The mean, p50, p95, p99, the windows, ub, skips and lost come from `work/t22d/held60.sh`, the acceptance's lines
+  (`work/t22c/s4/held60.txt`).
+- The 1% low and the 0x3980 column come from `work/t22c/s3/summ.py`, as in session 3.
+- The looks come from `work/t22c/s4/settle.py`.
+
+**The share of frames over 16.7 ms:** off 95.9-100%, `RX_VK_SETTLE_LATE` on 89.6, 100.0 and 94.1%. Over 33.4 ms: 0.34-0.40% off,
+0.33-0.36% on.
+
+**Notes:**
+- **Every run is at the high level** (2,196-2,223 ub, within 2%).
+- **The occlusion counts** (`RX_VK_OCC_LOG=1`'s last line): 5,226-5,229 reports in every run, 48.9-56.1% of them 0, 0 left
+  visible.
+- **`RX_VK_SETTLE_LATE`'s on runs disagree** (52.2 and 46.7), so a third pair was run (the task's rule). All three on runs
+  are above all three off runs of the same pairs.
+- **The spread of default runs is larger than session 3 saw:** 45.1-48.2 fps over the six off runs on these builds. The
+  48.2 is `c60-pk-off2`.
+- **The peek's pairs:** off 45.1 and 48.2 against on 44.9 and 46.6. No gain, and its own cost did not fall (8.3-9.0 ms a look).
+
+### Item 1: why the peek did not work, and why the late rule's ranges need no look
+
+- **The peek** (`RX_VK_SETTLE_PEEK`, reverted; the code is in `work/t22c/s4/measure_and_peek.patch`):
+  - **What it did:**
+    - `run_submit` noted each stopped wait as its queue stopped, and `update_blocked` took the list again under the mutex;
+    - `event_signal_queued` kept the CPU's latest value per event;
+    - a readback whose look was for CPU signals alone skipped it when no latest value met a stopped wait.
+  - **What it gave:** it skipped 0.5-1.4% of the looks. In the rest a signal did meet a stopped wait, yet the look, once
+    it had the mutex 8-9 ms later, let nothing on. So that work had gone on under someone else's hold by then: the
+    presenting thread's replay or the order thread (**inferred**).
+  - **So the readback was not looking for nothing.** It was waiting, behind the mutex, for the met work to be recorded by
+    another thread.
+- **The late rule's ranges** (`RX_VK_SETTLE_LATE`, the reasoning in `vk_replay.cpp` above `settle_late_on`):
+  - **Why the look is there:** so that stopped work whose wait is met is recorded, and its write-back known, before the
+    range is looked up.
+  - **For a range the late rule reads whoever wrote it, nothing is waited for either way:**
+    - with the look, the new writer is found pending and read late;
+    - without it, the older writer is pending and read late, or none is pending and the range is read.
+  - **What does change is when the read happens.** The look's wait put it 20-23 ms into the frame. Without it the read
+    comes 4.2-4.6 ms in, and the write-back it finds is about one frame older:
+
+    | | Write-back age when read | Read, ms into the frame |
+    |---|---|---|
+    | look (off) | 1.15-1.56 frames | 19.8-22.9 |
+    | no look (on) | 2.47-2.49 frames | 4.2-4.6 |
+
+    (`readback ranges` lines from present 5,400, the age's notes: Longshot's `gf_note_value`; **verified**)
+- **The game reads the ranges more often:** 0x3980 reads from present 5,400 rose from about 3.0 to 3.5-4.0 a present
+  (30,000 off against 42,000-48,000 on, `summ.py`). Why is **unknown**; the job threads no longer waiting is the obvious
+  candidate (**inferred**).
+- **Where the frame now waits** (`c60-sl-on*`, `c60-sl-default`; **verified** from the counters):
+  - **The Presentation Thread** waits for `sync_order_mu` 7,266-7,366 times, 10.0-11.2 ms each: 6.1-7.8 ms a present,
+    against 3.3-3.6 off.
+  - **The order thread** takes it 2.6-3.7 times a present (1.6-1.8 off) and holds it 2.2-2.5 ms each. Others waited
+    6.1-7.8 ms a present behind it, against 4.6-6.0 off.
+  - **The main thread's** waits fell from 1.4 to 0.77-0.79 ms a present.
+  - **Why the order thread holds the lock more often now is unknown.** It runs when work is stopped and nobody else lets
+    it on (`sync_watch`: every 1 ms, `try_lock`), and the readbacks used to be among those who let it on.
+
+### The picture and correctness, with `RX_VK_SETTLE_LATE` on
+
+This matters more than for session 3's switch: the look exists so that work stopped behind a met wait is not read before
+it is recorded.
+- **The gear menu by pixels** (`c60-sl-gear-off` against `-on`, 150 s, the menu held open; `work/t22d/gearcmp.py` from present
+  6,000; **verified**):
+  - each on shot against its nearest off shot: mean difference 1.46-3.24 (0-255), 2.09-4.88% of pixels off by more than 32;
+  - the off run's own consecutive shots (the menu's motion): 2.29-3.26 and 3.69-5.19%;
+  - so the two are the same within the menu's own motion. Both runs are at 2,164 ub, at 59.9 and 59.6 fps in the menu.
+- **The route by eye** (`work/t22c/s2/sidebyside.py`; nearest places by pixels, `gearcmp.py`): four pairs from `c60-sl-off1`
+  and `c60-sl-on1` (presents 3,600/3,600, 6,300/5,700, 10,200/7,800, 10,800/8,400). The same world, shadows, lighting,
+  ink, water-warning overlay and UI. The players stand in different places, because the runs go at different speeds
+  (**verified** by eye).
+- **Pop-in** (`c60-sl-pop-off` and `-on`, 240 s, every present from 8,400 to 9,000 shot):
+  - **The reader:** `work/t22c/s4/popcount2.py`, session 3's one-frame measure, plus a two-frame one: blocks where frames
+    *i* and *i+1* agree, both differ from *i−1* and *i+2*, and those two agree. That is what a cull from results one
+    frame too old would make. On session 3's runs it reproduces their one-frame counts exactly; its two-frame floor there
+    is 1,831-2,168 blocks.
+  - **Counts:**
+
+    | | One-frame: frames | One-frame: blocks | Two-frame: pairs | Two-frame: blocks |
+    |---|---|---|---|---|
+    | off | 539 | 11,260 | 504 | 2,721 |
+    | on | 498 | 9,479 | 450 | 2,518 |
+
+  - **The largest on events, by eye** (`work/t22c/s3/triplet.py`, presents 8,744, 8,750 and 8,752):
+    - fast camera motion through ink;
+    - the route's water-warning overlay coming on over the whole screen.
+
+    None of them is an object appearing or vanishing. Off's largest (8,592) was not looked at.
+  - **So no pop-in is attributable to the switch** (**verified** for this window; elsewhere **unknown**).
+- **T13's beach check** (`c60-sl-beach-on`, the switch on, otherwise as `c60-rl-beach-on`: the `t22d_prologue_seed` save,
+  A every 2 s from 20 to 300 s, shots every 120, 480 s):
+  - **Health:** 100/100 at presents 8,520, 14,400 and 21,120, at the reticle step. The scene at 14,400 is the same as
+    `occ-beach`'s (**verified** by eye).
+  - **The occlusion log:** 5,166 reports, 56.4% of them 0, 0 left visible, written 1.0 recordings after the report (as
+    `occ-beach` and `c60-rl-beach-on`).
+- **0 skipped frames and 0 device lost** in all 17 runs (**verified**, the acceptance's greps).
+
+### Kept: the default, the test and the switch rows
+
+**Step 4's rule:**
+- **Its own cost fell:** the readbacks' looks went from about 5,450 to 0 from present 5,400, and the 0x3980 wait from
+  1.62-1.67 ms a call to 0.01.
+- **The mean rose** 4.1 fps over three pairs.
+- **The picture, the skips and the device** are as above.
+
+So it is kept:
+- **`gpu/vk/vk_replay.cpp`:**
+  - `settle_late_on` and `settle_late_skips` (marked `(raiders)`), and a branch in `invalidate` before
+    `sync_settle_met`.
+  - **Unset:** on when the game is not Ocarina (`vk_game_oot`, read at each call), off for Ocarina, which was not
+    measured. `=0` gives the look as before; `=1` turns it on for any game.
+  - It applies only to ranges `readback_late_wanted` reads late for any writer, so `RX_VK_READBACK_LATE=0` (no rule) or
+    `=newest` brings the look back.
+  - The log says it once: `vk: readbacks read late by their size take no look at the stopped queues first
+    (RX_VK_SETTLE_LATE: Raiders' default)` (`c60-sl-default`, **verified**).
+- **`RX_VK_LOG_SETTLE`** stays as a diagnostic: the `OrderMutex` wrapper and the looks' counters.
+- **`tests/test_settle_late.py`** (new):
+  - **What it runs:** it cuts `readback_late_wanted`, `settle_late_on`, `settle_late_skips` and `invalidate`'s catch-up
+    chain from the source, and runs them with a `sync_settle_met` that counts looks. Nine cases: Raiders and Ocarina;
+    `RX_VK_SETTLE_LATE` unset, 0 and 1; `RX_VK_READBACK_LATE` unset, 0, `newest` and a size.
+  - **Against the old code** (`git show HEAD:gpu/vk/vk_replay.cpp` in a scratch tree): `FAIL: a readback of a range read
+    late whoever wrote it still looks at the stopped queues (4 cases)`. With the change: `PASS` (**verified**).
+- **`gpu/vk/switches.def`:** rows for `RX_VK_SETTLE_LATE` (kill: on for Raiders unset) and `RX_VK_LOG_SETTLE` (diag).
+  `tests/test_switch_table.py`: `ok: 817 switches` (**verified**).
+- **Not in `games/raiders/deck_env.txt`:** like session 3's default, it is the game's default on every PC.
+- **A T25 candidate?** Not as is: it rests on Raiders' late rule.
+  - The reasoning (a range read late whoever wrote it needs no look) holds for Ocarina's 0x3980 rule too (**inferred**),
+    but it moves the read earlier, which Longshot would have to measure on Ocarina.
+  - The counters (`RX_VK_LOG_SETTLE`) are a generic diagnostic, and could go upstream.
+- **What it costs:** the 0x3980 ranges are read about one frame older. What Raiders keeps in them is **unknown**. The
+  checks above are the evidence that the picture is the same, not knowledge of the game (**inferred**).
+
+### The next session's starting point (the third and last session of step 4)
+
+- **Where the held-60 check stands** (best route runs, the final build's default):
+
+  | Line | Measured | Needed |
+  |---|---|---|
+  | Slowest 10 s window | 458-472 frames | 590 |
+  | Slowest time-log window | 0.760-0.775 | 0.98 |
+  | p99 | 23.66 and 24.33 ms pass, 25.07 and 25.09 ms fail | under 25 ms |
+
+  The gap is about 8-13 fps.
+- **What session 5 should take:**
+  1. **The order thread's hold** (`sync_watch`), in `vk_replay.cpp`, in "Files to touch": with this session's change, the
+     Presentation Thread waits 6-8 ms a present for `sync_order_mu` behind it.
+     - **First, measure** with `RX_VK_LOG_SETTLE=1` plus a split of the order thread's holds: its `schedule` letting work
+       on (which replays it under the mutex), against `hold_gpu`'s forced drains. Also why it holds the mutex 2.6-3.7 times
+       a present now, against 1.6-1.8.
+     - **Then the options** (**inferred**):
+       - let the presenting thread replay what the order thread would let on, when its own submit is due within the 1 ms
+         tick;
+       - or shorten the holds the order thread makes.
+     - The picture risk is the stopped work's order (Longshot's black or fogged frames), so it needs the same checks as
+       this session.
+  2. **The C3 test** (session 3's commands), if the user runs it. If C3 off gives the sampler's +4 fps, the remaining
+     waits are paid in wake-up latency, and the fix is the host's sleeps (`host/hos_thread.c`, not in "Files to touch":
+     a blocker).
+  3. **Waking the job barrier** stays a planning-session decision (`games/raiders/patches.py` is outside "Files to touch").
+- **If session 5 does not reach the check,** step 4 stops under the stop rule. The best result is this session's default
+  plus whatever session 5 keeps. Steps 5-7 follow with the verdict "60 not held", and the remaining options go to the
+  report: the job barrier, the host's sleeps, the order thread.
+
+### The acceptance commands this session
+
+- **Game-free suite:** see below.
+- **Not run:** the Deck acceptance commands (`c60-final1`-`3` and their held-60 lines, `ui3c` and the region check). They
+  belong to step 5 on the final build, and step 4 has one session left.
+  - The Deck build itself was run with the acceptance's build command (above), so the Deck has this session's code.
+  - `c60-sl-default` is the route command on that build, with `RX_VK_OCC_LOG=1 RX_VK_LOG_READBACK_RANGES=1
+    RX_VK_LOG_SETTLE=1` added.
+
+### Acceptance output (session 4)
+
+- **The command:** `LONGSHOT_VULKAN_HEADERS=/opt/homebrew/include LONGSHOT_SPIRV_HEADERS=/opt/homebrew/include
+  .venv/bin/python -I -B tests/run_all.py --jobs 4`, on the final code (`work/t22c/s4/suite.log`).
+- **The result:** `925 passed, 63 failed, 23 skipped in 1305 s (linux, 4 at once)`.
+  - `pass tests/test_settle_late.py` (new), `pass tests/test_switch_table.py`, `pass tests/test_readback_part.py`,
+    `pass tests/test_readback_settle.py`, `pass tests/test_readback_late.py`.
+- **The failures by name:** compared with `work/t22d/suite_session4.log`'s FAIL and TIMEOUT names (`comm`), none gone and
+  one new: `tests/test_sampler_admission.py` (`make concurrent` and `cache-off concurrent`: `Assertion failed: (creates ==
+  1 && live.size() == 1)`).
+  - **It is a flaky test, not this change** (**verified**). Alone, on the same tree, it failed in 4 of 8 runs (`1 of 147
+    … cases failed`) and passed in the other 4.
+  - It reads `gpu/vk/vk_draw.cpp`, `gpu/render/rx_nvn.h`, `gpu/vk/draw_key.h` and its own fixture. This session changed
+    none of them (`git diff --stat`: `vk_replay.cpp`, `switches.def`, this report, the new test).
+  - It passed in T22d's session-4 log and in session 3's suite logs, by chance (**inferred**).
+- **So the baseline's 62 are unchanged, plus one flaky concurrent case.** Met, with that note.
+- **The working tree had no `<name> 2|3.<ext>` copies** before the run (the memory note's check: 0).
+
+### State left behind
+
+- **Branch:** `task/T22c-raiders-sixty-fps`, one commit on `0a28c8fd`: the default, the counters, the test, the switch rows
+  and this report. Nothing pushed.
+- **The Deck:**
+  - **The build:** this session's final code (`vk_replay.cpp` md5 as the Mac's), built with the acceptance's flags.
+  - **The runs:** `~/raiders/work/runs/c60-s4-measure`, `c60-pk-*`, `c60-sl-*`, 17 of them. `c60-sl-pop-off` and `-on` hold
+    601 PNGs each, 1.6 GB. They can be deleted once read, as can session 3's.
+- **Not in git** (`work/t22c/s4/`):
+  - **Run wrappers:** `route.sh`, `other.sh`, `pop.sh`.
+  - **Readers:** `settle.py`, `popcount2.py`.
+  - **The peek's patch:** `measure_and_peek.patch` (the counters and `RX_VK_SETTLE_PEEK`, reverted).
+  - **Outputs:** `held60.txt`, `ab*.out`, `measure.out`, `default.out`, `suite.log`, the Deck build logs, and `eye/`, the
+    side-by-side images (game pictures: they stay in `work/`).
