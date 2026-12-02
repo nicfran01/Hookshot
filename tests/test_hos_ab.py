@@ -354,6 +354,9 @@ WIRED = {
     # (read at each recording's start: when mode changes, gpu_wrote and gpu_owned migrate cleanly between legacy std::map and
     # the 2-level B-Trees via sync_from/sync_to, and TexGetMemo hits validate against destroy_gen)
     "RX_VK_TEX_BTREE_GET_FAST": "gpu/vk/vk_texture.cpp",
+    # (read at each recording's start: when off, graphics_pipeline uses the baseline pipe_fast[2] + pipeline_key;
+    # when on, per-thread EDS3-aware 256x2 MRU L1 cache + 128x2 loads cache + direct compute_pipeline_key, sharing mine)
+    "RX_VK_PIPE_FAST": "gpu/vk/vk_draw.cpp",
     # (read at each recording's start: when off, sampled texture descriptors resolve directly through handle_hits and
     # sampler_for; when on, per-thread 2-way memo skips duplicate lookups only within unchanged registration/destroy/sampler
     # generations)
