@@ -4890,7 +4890,7 @@ void tex_desc_memo_begin_recording() {
                                     env_on("RX_VK_LOG_WRITTEN") ||
                                     (getenv("RX_VK_GP_TABLE") && *getenv("RX_VK_GP_TABLE"));
     // (HOS_AB=RX_VK_TEX_DESC_MEMO=<v>: each recording runs one way whole)
-    const int v = host && host->ab_value ? host->ab_value("RX_VK_TEX_DESC_MEMO", env) : env;
+    const int v = host && host->version >= 36 && host->ab_value ? host->ab_value("RX_VK_TEX_DESC_MEMO", env) : env;
     tex_desc_memo_mode = diag_active ? 0 : std::clamp(v, 0, 2);
     tex_desc_exact_stale = exact_stale;
     if (tex_desc_memo_mode != 0) (void)tex_desc_memo_tls();
