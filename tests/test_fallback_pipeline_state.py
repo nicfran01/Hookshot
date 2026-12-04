@@ -55,7 +55,10 @@ struct Program {
     bool mesh = false, fallback = false;
     std::vector<Stage> stages;
     VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkShaderStageFlags push_stages = 0;
 };
+constexpr uint32_t kPushSize = 128;   // (vk_draw.cpp's is the SPIR-V back end's: no push is made here)
+bool cmd_fast_on() { return true; }   // (RX_VK_CMD_FAST, as shipped)
 bool program_modules_dropped(const Program&) { return false; }
 // Plain fields model the state consumed below; NVN's packed command ABI is not under test.
 struct nvn_va_st { uint32_t fmt = 0, stream = 0, offset = 0; };
@@ -174,6 +177,7 @@ unsigned vertex_binds = 0, pipeline_binds = 0, buffer_lookups = 0, binding_error
 bool model_stride_valid = false;
 VkBuffer zero_buffer = reinterpret_cast<VkBuffer>(uintptr_t{1});
 uint64_t gpu_bind_stamp() { return 1; }
+uint64_t lean_bind_stamp() { return gpu_bind_stamp(); }   // (RX_VK_DRAW_OVERHEAD_LEAN: =0's, the stamp itself)
 BufferRef gpu_buffer_bind(uint64_t addr, uint64_t, bool) {
     ++buffer_lookups;
     return {reinterpret_cast<VkBuffer>(static_cast<uintptr_t>(addr)), 16};

@@ -77,6 +77,12 @@ std::unordered_map<int,int>& handle_hits() { static std::unordered_map<int,int> 
 struct BankCache { uint64_t at=0; };
 std::array<std::array<BankCache,2>,2>& bank_cache() { static std::array<std::array<BankCache,2>,2> b;return b; }
 void make_dummies() {}
+void tex_desc_memo_begin_recording() {}   // (vk_draw.cpp: the memos a recording begins afresh, none kept here)
+void pipe_fast_begin_recording() {}
+void cmd_fast_begin_recording() {}
+void desc_span_fast_begin_recording() {}
+void ubo_ssbo_fast_begin_recording() {}
+void draw_overhead_lean_begin_recording() {}
 void mesh_conv_begin_recording() {}   // (vk_draw.cpp: no indirect mesh draws converted here)
 /* FLUSH */
 /* BEGIN */
