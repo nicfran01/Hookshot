@@ -167,6 +167,10 @@ TAKE = r'''#include <vulkan/vulkan.h>
 struct VmaAllocation_T { int id; };
 typedef VmaAllocation_T* VmaAllocation;
 namespace mkwvk {
+namespace rec {   // (vk_recorder.h's, as with no recorder: no ring position, a destroy's scope that changes nothing)
+inline uint64_t ring_mark() { return UINT64_MAX; }
+struct Retired { explicit Retired(uint64_t) {} };
+}   // namespace rec
 namespace {
 struct {
     VkDevice device = (VkDevice)0x1;

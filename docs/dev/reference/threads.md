@@ -115,6 +115,10 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
   ring to empty:
   - a slot's reuse waits for its own last part (`recording_wait`: `rec::wait_part`), then for its fence; its pools'
     resets and begins are then made at once (`OwnSlot`: nothing in the ring names them);
+  - a render target that takes a pooled image's memory by size (`pool_take_memory`) destroys that image and its views
+    at once when the recorder has run past the ring's position at the image's `pool_put` (`Retired`, `ring_mark`):
+    every packet naming a target was written while it was alive, before it was pooled; not past it, or
+    `RX_VK_RECORDER_RETIRED=0`, the destroys wait;
   - a wait on the recordings' timeline (a readback's part, a fence of one queue) waits for that recording's submit
     within its own time (`wait_rec_seq`: `wait_seq_submitted`; not submitted in time, it is a wait that timed out), so
     that a held batch's flush has it;
