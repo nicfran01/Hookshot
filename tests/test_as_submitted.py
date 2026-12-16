@@ -106,7 +106,7 @@ def check_sources():
          "vk_memory.cpp's guard asks the same answer")
     uniform = block(draw, "VkDescriptorBufferInfo uniform_range(")
     need("static const bool snapshot = ub_snapshot_wanted();" in uniform and
-         "BufferRef b = snapshot && !gpu_written ? BufferRef{} : gpu_buffer_bind(u.addr, n, false);" in uniform,
+         "BufferRef b = snapshot && !gpu_written ? BufferRef{} : fast_read_bind(u.addr, n);" in uniform,   # (Longshot #2976: the read-only bind cache)
          "uniform_range copies by ub_snapshot_wanted, except GPU-written ranges")
 
     # read-only storage buffers

@@ -71,7 +71,7 @@ def check_sources():
 
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     need('#include "raiders_skip.h"' in draw, "vk_draw.cpp includes raiders_skip.h")
-    start = draw.index("if (skip_live(cp->key)) return;")
+    start = draw.index("{   // (longshot, RX_VK_SKIP_PROG=<key prefix,...>")   # (after RX_VK_SKIP_FILE's skip_live, which RX_VK_DRAW_OVERHEAD_LEAN guards)
     region = draw[start:draw.index("static const std::vector<std::pair<uint64_t, uint64_t>> skip_keys", start)]
     call = "raiders_skip::default_skip(skip_env_unset, vk_game_oot.load(std::memory_order_relaxed), cp->key)"
     need(call in region, "the default is asked where RX_VK_SKIP_PROG is read, with the switch and the game flag")

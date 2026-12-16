@@ -242,6 +242,10 @@ static void full_barrier(VkCommandBuffer cmd) {
     events.push_back('B');
 }
 static void descriptors_disturbed() {}
+static int tex_btree_fast_refresh_mode() { return 0; }   // (vk_texture.cpp, RX_VK_TEX_BTREE_GET_FAST: off; (raiders) Longshot #3001)
+static int tex_btree_fast_last_begin_mode = -1;
+static void sync_gpu_wrote_mode(int) {}
+static void sync_gpu_owned_mode(int) {}
 static void memory_table_begin() {}
 static void memory_rb_recording_begun() {}
 static bool memory_rb_refresh(VkCommandBuffer) { return false; }

@@ -78,6 +78,9 @@ FIXTURE = r'''
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "gpu/vk/wb_cpu_words_fast.h"   // ((raiders) Longshot #2997: the write-back's page-word set, off here as before)
+namespace wb_cpu_words_fast = mkwvk::wb_cpu_words_fast;
+int wb_cpu_words_fast_mode() { return 0; }   // (RX_VK_WB_CPU_WORDS_FAST=0: the sorted sets, as this check was written for)
 #define CHECK(ok) do { if (!(ok)) { std::fprintf(stderr, "failed line %d: %s\n", __LINE__, #ok); std::exit(1); } } while (0)
 constexpr uint64_t kPageShift = 12, kChunkPages = 512, kPages = 1u << 14;   // (64 MB of guest pages: vk_memory.cpp has 512 GB)
 using VkBuffer = uintptr_t;
