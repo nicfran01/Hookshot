@@ -78,6 +78,7 @@
 #include "auto_settings.h"
 #include "menu_restart.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
+#include "raiders_threads.h"   // (raiders) Auto's recorder thread alone below its tier, for Raiders
 #include "vk_menu_i18n.h"
 #include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
@@ -4455,10 +4456,13 @@ static const threaded::Choice& threaded_choice() {
                              env_on("RX_VK_LOW_SPEC") ? "RX_VK_LOW_SPEC" : getenv("RX_VK_DUMP") ? "RX_VK_DUMP" :
                              getenv("RX_VK_BENCH") ? "RX_VK_BENCH" : nullptr;
         threaded::Choice c = threaded::choose(opts.threaded_rendering, cores, unsafe != nullptr);
+        bool no_mirrors = false;   // ((raiders) without_mirrors' answer, for raiders_recorder_below_tier)
         if (threaded::auto_picked(c) && !pools_mirrored()) {
             c = threaded::without_mirrors(c, cores);
             unsafe = "the buffer pools have no mirrors";
+            no_mirrors = true;
         }
+        c = threaded::raiders_recorder_below_tier(c, !vk_game_oot.load(std::memory_order_relaxed), no_mirrors, unsafe);
         char line[256];
         threaded::describe(line, sizeof line, c, cores, cpus, unsafe);
         logf("vk: Threaded rendering: %s", line);

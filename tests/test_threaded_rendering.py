@@ -396,7 +396,12 @@ CHOICE_FIXTURE = r'''
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
+static std::atomic<bool> vk_game_oot{true};   // ((raiders) vk_game.h's: Ocarina until told, the cases below)
 namespace mkwvk {
+namespace threaded {
+@@RAIDERS@@
+}
 static struct { int threaded_rendering = 0; } opts;
 static unsigned fake_cores = 0;
 static bool fake_mirrors = false;
@@ -696,13 +701,22 @@ def check_readers(cxx, s, tmp, name="readers"):
     return None
 
 
+def raiders_rule():
+    """(raiders) gpu/vk/raiders_threads.h's function, cut as text: the header's own include of threaded_rendering.h would
+    bring the real rule in beside a broken copy (tests/test_raiders_threads.py checks it for Raiders)"""
+    text = (VK / "raiders_threads.h").read_text(encoding="utf-8")
+    start = text.index("inline Choice raiders_recorder_below_tier(")
+    return text[start:text.index("\n}\n", start) + 3]
+
+
 def check_choice(cxx, s, tmp, name="choice"):
     """The menu's threaded_choice in each of CHOICE_CASES: None when every one answers and logs as expected"""
     marker = "static const threaded::Choice& threaded_choice() {"
     if marker not in s["menu"]:
         return "no threaded_choice() in vk_menu.cpp"
     source = CHOICE_FIXTURE.replace("@@ENV_H@@", (VK / "compat" / "longshot_env.h").as_posix()) \
-                           .replace("@@THREADED_CHOICE@@", block(s["menu"], marker))
+                           .replace("@@THREADED_CHOICE@@", block(s["menu"], marker)) \
+                           .replace("@@RAIDERS@@", raiders_rule())   # ((raiders) gpu/vk/raiders_threads.h's rule, as its text)
     base = {k: v for k, v in os.environ.items() if k not in GATES}
     runs = [([setting, cores, mirrors], dict(base, **environment)) for setting, cores, mirrors, environment, *_ in CHOICE_CASES]
     built, out = compile_and_run(cxx, source, with_rule(s, tmp, name), tmp, name, runs)
