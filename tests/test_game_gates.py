@@ -136,8 +136,12 @@ class RendererGateTests(unittest.TestCase):
     def test_the_renderer_keeps_it(self):
         api = read("gpu/vk/vk_api.h")
         self.assertIn("enum { HOS_OPT_GAME_OOT = 4089 };", api)
-        upstream = __import__("subprocess").run(["git", "-C", str(ROOT), "show", "longshot/main:gpu/vk/vk_api.h"],
-                                                capture_output=True, text=True).stdout
+        run = __import__("subprocess").run
+        # (raiders) Longshot's version at the last merge from it (the merge base), not at longshot/main: a later fetch moves
+        # longshot/main past what was merged (c3c6161d: the Rust builder, version 109; BLOCKER-T22c-2026-12-15-longshot-rust.md)
+        base = run(["git", "-C", str(ROOT), "merge-base", "HEAD", "longshot/main"], capture_output=True, text=True).stdout.strip()
+        upstream = run(["git", "-C", str(ROOT), "show", base + ":gpu/vk/vk_api.h"],
+                       capture_output=True, text=True).stdout if base else ""
         want = re.search(r"#define MKWVK_API_VERSION (\d+)", upstream or api).group(1)
         self.assertRegex(api, r"#define MKWVK_API_VERSION %s\b" % want)   # (an option id, no new field: Longshot's version)
         game = read("gpu/vk/vk_game.h")
