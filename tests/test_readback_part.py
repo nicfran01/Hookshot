@@ -169,6 +169,8 @@ static bool wait_met_at(const uint8_t*) {
     return false;
 }
 static void resume_queue(uint64_t, bool) {}
+struct ReplayPin {};   // ((raiders) RX_VK_PIN_SPAN: schedule's one pin for what it lets on; no core here)
+static bool pin_span_on() { return true; }
 /* SCHEDULE */
 /* BURST_END */
 static void sync_settle() { looks++; schedule(); }

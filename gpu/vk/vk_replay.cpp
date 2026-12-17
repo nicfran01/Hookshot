@@ -17,6 +17,7 @@
 #include <cerrno>
 #include <cmath>
 #include <condition_variable>
+#include <optional>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -3184,15 +3185,26 @@ bool cpu_wait_unmet() {
     }
     return false;
 }
+/// ((raiders, T22c profile) RX_VK_PIN_SPAN: a look that lets stopped work on keeps the thread on the replay's core for all of
+/// it (one ReplayPin around the look), not a pin and an unpin around each submission's run_submit. On the Steam Deck the
+/// order thread lets about three submissions on at a time, the frame's main work, and SetThreadAffinityMask (a
+/// sched_setaffinity call and a move to another core each) was 7.6% of its running samples (op-prof). The thread is not
+/// pinned for a look that lets nothing on. =0: each run_submit's own pin, as before)
+bool pin_span_on() {
+    static const bool v = env_on_or("RX_VK_PIN_SPAN", 1);
+    return v;
+}
 /// The stopped queues whose events are reached go on, until none can
 void schedule() {
     // (the CPU's signals made before this look: counted before the first wait is tested, so one made meanwhile, which a
     // test may or may not have seen, is still to be looked at; said once every queue those let on is recorded)
     const uint64_t signals = ev_cpu_signals.load(std::memory_order_acquire);
+    std::optional<ReplayPin> pin;   // ((raiders) RX_VK_PIN_SPAN: made at the first queue let on, kept to the look's end)
     for (bool moved = true; moved;) {
         moved = false;
         for (auto& [queue, q] : qruns)
             if (q.waiting && wait_met_at(q.p)) {
+                if (!pin && pin_span_on()) pin.emplace();
                 resume_queue(queue, false);
                 moved = true;
             }
