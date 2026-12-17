@@ -3484,40 +3484,13 @@ void settle_note(int why, int64_t t0) {
     if (d >= 2000000) w.long_looks.fetch_add(1, std::memory_order_relaxed);
     if (settle_let_on) w.let_on_looks.fetch_add(1, std::memory_order_relaxed), w.let_on.fetch_add(settle_let_on, std::memory_order_relaxed);
 }
-// ---- (raiders, the order thread) RX_VK_WATCH_WAKE: the CPU's nvnEventSignal wakes the watch at once, not at its next
-// millisecond. On the Steam Deck's T17 route about half the frames' main work (three submissions, ~9.6 ms of replay) waits
-// for the main thread's signal, the watch lets it on, and the present waits for it; the watch began 0.44-0.47 ms after the
-// signal on average (most 2 ms: RX_VK_LOG_SETTLE's line), the time it slept out. Woken, it looks as soon as it runs; with no
-// signal it still looks every millisecond, as before (hold_ms, a wait on guest memory's event). The signalling thread takes
-// a small lock and notifies, and goes on: the replay stays the watch's. =0: the millisecond's sleep alone, as before ----
-bool watch_wake_on() {
-    static const bool v = env_on_or("RX_VK_WATCH_WAKE", 1);
-    return v;
-}
-std::mutex watch_wake_mu;
-std::condition_variable watch_wake_cv;
-uint64_t watch_wake_gen = 0;   // (watch_wake_mu: the signals the watch was woken for)
-void watch_wake() {   // (event_signal_queued, after the signal is in the list)
-    {
-        std::lock_guard lk(watch_wake_mu);
-        watch_wake_gen++;
-    }
-    watch_wake_cv.notify_one();
-}
 std::atomic<int> gpu_waiters{0};   // (the game's threads in a wait for the GPU on recorded work of their own queue: GpuWaiter, at wait())
 // (how often the stopped queues were held on past hold_ms for such a wait, and how often they were then made to go at the bound)
 std::atomic<int64_t> st_hold_gpu{0}, st_hold_gpu_forced{0};
 void sync_watch() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk order");
-    uint64_t woken = 0;   // ((raiders) RX_VK_WATCH_WAKE: the signals seen)
     for (;;) {
-        if (watch_wake_on()) {   // ((raiders) a millisecond at most, as Sleep(1), or until the CPU signals)
-            std::unique_lock wk(watch_wake_mu);
-            watch_wake_cv.wait_for(wk, std::chrono::milliseconds(1), [&] { return watch_wake_gen != woken; });
-            woken = watch_wake_gen;
-        } else {
-            Sleep(1);
-        }
+        Sleep(1);
         if (!blocked_n.load()) continue;
         std::unique_lock lk(sync_order_mu, std::try_to_lock);
         if (!lk) continue;
@@ -8638,7 +8611,6 @@ void event_signal_queued(uint64_t gpu, uint32_t value) {
         ev_cpu_any.store(true, std::memory_order_release);
         ev_cpu_signals.fetch_add(1, std::memory_order_release);   // (after it is in the list: schedule)
         if (settle_log_on()) ev_cpu_signal_at_ns.store(settle_now_ns(), std::memory_order_relaxed);   // ((raiders) RX_VK_LOG_SETTLE)
-        if (watch_wake_on()) watch_wake();   // ((raiders) RX_VK_WATCH_WAKE: the watch looks now)
         return;   // (sync_watch or the next submit lets the stopped ones on: not this thread, ~1.7 ms a frame of the critical path)
     }
     Job j{JOB_EVENT_SIGNAL};
