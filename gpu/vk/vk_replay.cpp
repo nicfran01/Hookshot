@@ -3128,6 +3128,9 @@ void do_submit(const uint64_t* handles, int n) {   // (RX_VK_ASYNC=0: on the sub
     run_submit(handles, n, ++q_values, 0, true);
 }
 
+bool settle_log_on();   // ((raiders) below, RX_VK_LOG_SETTLE)
+int64_t settle_now_ns();
+extern std::atomic<int64_t> cpu_event_capture_n, cpu_event_capture_ns;
 /// A stopped queue on (forced: past the wait it stopped at), then its later submits, as far as their waits allow
 void resume_queue(uint64_t queue, bool forced) {
     QueueRun& q = qruns[queue];
@@ -3143,10 +3146,13 @@ void resume_queue(uint64_t queue, bool forced) {
                 cpu_event = cpu_events.count(wait_at(q.p).gpu) != 0;
             }
             if (cpu_event) {
+                const int64_t cap0 = settle_log_on() ? settle_now_ns() : 0;   // ((raiders) RX_VK_LOG_SETTLE: its cost)
                 std::lock_guard lk(replay_mu);
                 if (rec_cur) rb_span_close(), finish_recording(burst_open ? burst_value : q.value);   // (its mirrors synced again after)
                 memory_capture_now(q.value, completed());
                 st_resume_captures++;
+                if (cap0) cpu_event_capture_n.fetch_add(1, std::memory_order_relaxed),
+                    cpu_event_capture_ns.fetch_add(settle_now_ns() - cap0, std::memory_order_relaxed);
             }
             q.waiting = false;
             std::vector<uint64_t> handles = std::move(q.handles);
@@ -3285,6 +3291,9 @@ struct WatchHoldStats {
 };
 WatchHoldStats watch_hold_stats[WH_N];
 std::atomic<int> watch_slot{-1};      // (the order thread's slot)
+std::atomic<int64_t> ev_cpu_signal_at_ns{0};   // (the CPU's latest nvnEventSignal, when: the order thread's latency to it)
+std::atomic<int64_t> watch_latency_n{0}, watch_latency_ns{0}, watch_latency_max_ns{0};
+std::atomic<int64_t> cpu_event_capture_n{0}, cpu_event_capture_ns{0};   // (resume_queue's capture at a CPU event's met wait)
 std::atomic<int> watch_hold_kind{0};  // (what the order thread's hold being let go did: set before it lets go, read by its waiters)
 /// sync_order_mu's type: std::mutex, timed under RX_VK_LOG_SETTLE (lock_guard and unique_lock take it as they took the mutex)
 class OrderMutex {
@@ -3397,6 +3406,14 @@ void settle_log_write(int64_t presents) {
                          wn ? wns / (double)wn / 1e6 : 0.0, wns / (double)frames / 1e6);
             }
     }
+    {   // ((raiders) the order thread's latency to the CPU's signal, and the captures at a CPU event's met wait)
+        const int64_t ln = watch_latency_n.exchange(0), lns = watch_latency_ns.exchange(0), lm = watch_latency_max_ns.exchange(0);
+        const int64_t cn = cpu_event_capture_n.exchange(0), cns = cpu_event_capture_ns.exchange(0);
+        logf("vk: settle log: the order thread's holds that let work on began %.3f ms after the CPU's latest signal (%lld of them, "
+             "most %.2f); captures at a CPU event's met wait: %lld, %.3f ms each with the recording they finish, %.2f ms a present",
+             ln ? lns / (double)ln / 1e6 : 0.0, (long long)ln, lm / 1e6, (long long)cn, cn ? cns / (double)cn / 1e6 : 0.0,
+             cns / (double)frames / 1e6);
+    }
     for (int k = 0; k < WH_N; k++) {   // ((raiders) the order thread's holds by what they did)
         WatchHoldStats& w = watch_hold_stats[k];
         const int64_t n = w.n.exchange(0), ns = w.ns.exchange(0), sub = w.submissions.exchange(0), up = w.held_up_ns.exchange(0);
@@ -3487,6 +3504,12 @@ void sync_watch() {
                 if (!on) return;
                 watch_slot.store(order_mu_me, std::memory_order_relaxed);
                 const int k = forced ? WH_FORCED : st_resumed + st_forced_waits != res0 ? WH_LET_ON : WH_NOTHING;
+                if (k == WH_LET_ON)   // (from the CPU's latest signal to this hold's start)
+                    if (const int64_t sig = ev_cpu_signal_at_ns.load(std::memory_order_relaxed); sig && sig <= t0) {
+                        watch_latency_n.fetch_add(1, std::memory_order_relaxed);
+                        watch_latency_ns.fetch_add(t0 - sig, std::memory_order_relaxed);
+                        atomic_max(watch_latency_max_ns, t0 - sig);
+                    }
                 WatchHoldStats& w = watch_hold_stats[k];
                 w.n.fetch_add(1, std::memory_order_relaxed);
                 w.ns.fetch_add(settle_now_ns() - t0, std::memory_order_relaxed);
@@ -8587,6 +8610,7 @@ void event_signal_queued(uint64_t gpu, uint32_t value) {
         ev_cpu_captures[gpu] = memory_captures_begun();   // (after the game's writes for it: cpu_signal_uncaptured)
         ev_cpu_any.store(true, std::memory_order_release);
         ev_cpu_signals.fetch_add(1, std::memory_order_release);   // (after it is in the list: schedule)
+        if (settle_log_on()) ev_cpu_signal_at_ns.store(settle_now_ns(), std::memory_order_relaxed);   // ((raiders) RX_VK_LOG_SETTLE)
         return;   // (sync_watch or the next submit lets the stopped ones on: not this thread, ~1.7 ms a frame of the critical path)
     }
     Job j{JOB_EVENT_SIGNAL};
