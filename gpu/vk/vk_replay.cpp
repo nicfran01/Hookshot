@@ -3262,6 +3262,30 @@ void atomic_max(std::atomic<int64_t>& a, int64_t v) {
     for (int64_t c = a.load(std::memory_order_relaxed); v > c && !a.compare_exchange_weak(c, v, std::memory_order_relaxed);) {
     }
 }
+// ---- (raiders, the order thread) RX_VK_LOG_SETTLE=1: sync_order_mu's waits by where the lock was asked (OrderSite, a tag
+// for the thread's next lock), each thread's apart, and the order thread's holds (sync_watch) by what they did: let nothing
+// on, let stopped work on, or forced a drain past hold_ms (hold_gpu's Force), with the waits of others behind each kind ----
+enum { OS_OTHER, OS_SUBMIT, OS_PRESENT, OS_WAIT, OS_LOOK, OS_CATCHUP, OS_N };
+const char* const order_site_name[OS_N] = {"other", "submit", "present", "a fence or wait", "a readback's look", "a catch-up"};
+thread_local int order_site = OS_OTHER;
+struct OrderSite {   // (the call's own kind for the locks taken in its scope)
+    int was;
+    explicit OrderSite(int s) : was(order_site) { order_site = s; }
+    ~OrderSite() { order_site = was; }
+};
+struct OrderSiteStats {
+    std::atomic<int64_t> locks{0}, waits{0}, wait_ns{0};
+};
+constexpr int kOrderSiteSlots = 8;   // (the first threads' slots: the main thread, the Presentation Thread, the order thread...)
+OrderSiteStats order_site_stats[kOrderSiteSlots][OS_N];
+enum { WH_NOTHING, WH_LET_ON, WH_FORCED, WH_N };
+const char* const watch_hold_name[WH_N] = {"let nothing on", "let stopped work on", "forced a drain"};
+struct WatchHoldStats {
+    std::atomic<int64_t> n{0}, ns{0}, submissions{0}, held_up_ns{0};
+};
+WatchHoldStats watch_hold_stats[WH_N];
+std::atomic<int> watch_slot{-1};      // (the order thread's slot)
+std::atomic<int> watch_hold_kind{0};  // (what the order thread's hold being let go did: set before it lets go, read by its waiters)
 /// sync_order_mu's type: std::mutex, timed under RX_VK_LOG_SETTLE (lock_guard and unique_lock take it as they took the mutex)
 class OrderMutex {
     std::mutex m;
@@ -3287,6 +3311,13 @@ public:
             s.wait_ns.fetch_add(waited, std::memory_order_relaxed);
             atomic_max(s.wait_max_ns, waited);
             if (h >= 0) order_mu_slots[h].held_up_ns.fetch_add(waited, std::memory_order_relaxed);
+            if (h >= 0 && h == watch_slot.load(std::memory_order_relaxed))   // ((raiders) behind which kind of the order thread's holds)
+                watch_hold_stats[watch_hold_kind.load(std::memory_order_acquire)].held_up_ns.fetch_add(waited, std::memory_order_relaxed);
+        }
+        if (me < kOrderSiteSlots) {   // ((raiders) by where it was asked)
+            OrderSiteStats& os = order_site_stats[me][order_site];
+            os.locks.fetch_add(1, std::memory_order_relaxed);
+            if (waited) os.waits.fetch_add(1, std::memory_order_relaxed), os.wait_ns.fetch_add(waited, std::memory_order_relaxed);
         }
         order_mu_last_wait_ns = waited;
         got(me, t0 + waited);
@@ -3356,6 +3387,23 @@ void settle_log_write(int64_t presents) {
              i, (long long)n, n / (double)frames, (long long)c, c ? w / (double)c / 1e6 : 0.0, wm / 1e6, w / (double)frames / 1e6,
              n ? h / (double)n / 1e6 : 0.0, hm / 1e6, h / (double)frames / 1e6, (long long)h2, up / (double)frames / 1e6, (long long)t,
              (long long)tf);
+        if (i < kOrderSiteSlots)   // ((raiders) its locks by where they were asked)
+            for (int k = 0; k < OS_N; k++) {
+                OrderSiteStats& os = order_site_stats[i][k];
+                const int64_t ln = os.locks.exchange(0), wn = os.waits.exchange(0), wns = os.wait_ns.exchange(0);
+                if (ln)
+                    logf("vk: settle log: sync_order_mu slot %d at %s: %lld locks (%.2f a present), %lld waited, %.3f ms each, %.2f ms "
+                         "a present", i, order_site_name[k], (long long)ln, ln / (double)frames, (long long)wn,
+                         wn ? wns / (double)wn / 1e6 : 0.0, wns / (double)frames / 1e6);
+            }
+    }
+    for (int k = 0; k < WH_N; k++) {   // ((raiders) the order thread's holds by what they did)
+        WatchHoldStats& w = watch_hold_stats[k];
+        const int64_t n = w.n.exchange(0), ns = w.ns.exchange(0), sub = w.submissions.exchange(0), up = w.held_up_ns.exchange(0);
+        if (n)
+            logf("vk: settle log: the order thread's holds that %s: %lld (%.2f a present), %.3f ms each, %.2f ms a present, %lld "
+                 "submissions replayed; others waited %.2f ms a present behind them", watch_hold_name[k], (long long)n,
+                 n / (double)frames, ns / (double)n / 1e6, ns / (double)frames / 1e6, (long long)sub, up / (double)frames / 1e6);
     }
 }
 OrderMutex sync_order_mu;   // (before replay_mu, always; all of the order's state: qruns, burst_*. (raiders) OrderMutex: RX_VK_LOG_SETTLE)
@@ -3377,6 +3425,7 @@ void sync_settle() {
     HT_SCOPE("sync_settle");
 #endif
     if (!blocked_n.load()) return;
+    const OrderSite site(OS_LOOK);   // ((raiders) RX_VK_LOG_SETTLE)
     std::lock_guard lk(sync_order_mu);
     const int64_t resumed = st_resumed;   // (raiders, RX_VK_LOG_SETTLE: what this look lets on)
     burst_begin(0);
@@ -3428,6 +3477,23 @@ void sync_watch() {
         if (!blocked_n.load()) continue;
         std::unique_lock lk(sync_order_mu, std::try_to_lock);
         if (!lk) continue;
+        // ((raiders) RX_VK_LOG_SETTLE: this hold, by what it did, recorded before the lock goes: the scope ends before lk's)
+        struct WatchHold {
+            const bool on = settle_log_on();
+            const int64_t t0 = on ? settle_now_ns() : 0;
+            const int64_t res0 = st_resumed + st_forced_waits, sub0 = st_submits;
+            bool forced = false;
+            ~WatchHold() {
+                if (!on) return;
+                watch_slot.store(order_mu_me, std::memory_order_relaxed);
+                const int k = forced ? WH_FORCED : st_resumed + st_forced_waits != res0 ? WH_LET_ON : WH_NOTHING;
+                WatchHoldStats& w = watch_hold_stats[k];
+                w.n.fetch_add(1, std::memory_order_relaxed);
+                w.ns.fetch_add(settle_now_ns() - t0, std::memory_order_relaxed);
+                w.submissions.fetch_add(st_submits - sub0, std::memory_order_relaxed);
+                watch_hold_kind.store(k, std::memory_order_release);
+            }
+        } watch_hold;
         burst_begin(0);   // (a signal from the CPU the thread that made it could not act on)
         schedule();
         burst_end();
@@ -3459,6 +3525,7 @@ void sync_watch() {
         case hold_gpu::Choice::Force:
             if (holding) st_hold_gpu_forced++;
             holding = false;
+            watch_hold.forced = true;   // ((raiders) RX_VK_LOG_SETTLE)
             drain(3);
             update_blocked();
             break;
@@ -3609,6 +3676,7 @@ uint64_t fence();
 /// (longshot) A fence of one queue (nvnQueueFenceSync): the value of that queue's last submission
 uint64_t fence_q(uint64_t queue) {
     if (async_on() || !sync_waits_on() || per_queue_fences_off() || !queue) return fence();
+    const OrderSite site(OS_WAIT);   // ((raiders) RX_VK_LOG_SETTLE)
     std::lock_guard lk(sync_order_mu);
     auto it = q_last.find(queue);
     return it != q_last.end() ? it->second : fence();
@@ -3639,6 +3707,7 @@ int wait(uint64_t f, uint64_t timeout_ns) {
     return r;
 }
 int wait_inner(uint64_t f, uint64_t timeout_ns) {
+    const OrderSite site(OS_WAIT);   // ((raiders) RX_VK_LOG_SETTLE)
     gf_waited_ns = gf_now();   // (RX_VK_LOG_READBACK_RANGES: this thread waited for the GPU, or asked whether it was done)
     if (completed() >= f) return 1;
     // (the FPS counter's Breakdown: this wait's kind, by whether its work was recorded when it began: the renderer behind, or
@@ -8268,6 +8337,7 @@ void wait_queue_empty() {
         // 40000 waits gone past and 250-1100 flashing frames before, ~300 and ~65 now, 60 fps either way. A catch-up now lets on the
         // waits that are met; what stays stopped goes on with its own queue's work, a present, or sync_watch's hold_ms as before.
         if (!blocked_n.load()) return;
+        const OrderSite site(OS_CATCHUP);   // ((raiders) RX_VK_LOG_SETTLE)
         std::lock_guard lk(sync_order_mu);
         burst_begin(0);
         schedule();
@@ -8347,6 +8417,7 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
 #endif
     FpsRender fr;   // (the FPS counter's Breakdown: the replay, on this thread)
     if (!async_on()) {
+        const OrderSite site(OS_SUBMIT);   // ((raiders) RX_VK_LOG_SETTLE)
         std::lock_guard order(sync_order_mu);
         ReplayPin pin;   // (the capture and the replay on the replay's core)
         // (the replay here is on the submitting thread, but the game's other threads go on writing their next frames: a pool
@@ -8402,6 +8473,7 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     programs_presented();   // (the programs' life: whether the game is in a load)
     FpsRender fr;
     if (!async_on()) {
+        const OrderSite site(OS_PRESENT);   // ((raiders) RX_VK_LOG_SETTLE)
         std::lock_guard order(sync_order_mu);
         ReplayPin pin;   // (the frame's last replays and the present on the replay's core)
         if (sync_waits_on()) {
