@@ -2,7 +2,7 @@
 
 Side task of T22c's close-out (the user check, `t22c-play`). Branch `task/level-spikes-and-ink-smear` from
 `task/T22c-order-thread` (`aa24bb18`), not pushed. Deck runs: `lse-prep`, `lse-prep2` (shader preparation over SSH),
-`lse-a`, `lse-b`, `lse-c`, `lse-d` (Gaming Mode, the shortcut, `steam_launch.sh --env … --user-from ~/raiders/work/lse/seed`, a copy of the
+`lse-a`-`lse-e` (Gaming Mode, the shortcut, `steam_launch.sh --env … --user-from ~/raiders/work/lse/seed`, a copy of the
 save `t22c-play` ended with). Logs and frame times in `work/runs/` only.
 
 **Short answer.**
@@ -156,6 +156,22 @@ in `work/lse/dumps_d/`):
     platforms (**inferred**).
   - The 768-wide targets were left out of the dump (`RX_VK_DUMP_ONLY_W`), so the upscale's result is **unknown**.
 
+**The upscale and the scene** (`lse-e`: two dumps with `RX_VK_DUMP_EACH=7d9b56e756e73f2c,e5168f0386398e2e`,
+`RX_VK_DUMP_ONLY_W=384,768,1536`; pictures in `work/lse/dumps_e/`):
+- **The dump shrinks every picture to 320 px wide** (`RX_VK_DUMP_W`, `vk_dump.cpp`), so sizes compare nothing.
+- **The upscaled layer #3373** matches the layer it reads: mean 5.6 against 5.7, 54 distinct values each. It is a faint
+  haze, like the layer.
+- **The two depths it reads** (#3366 at 768×432, #3368 at 384×216, R16F) hold small values: 0-3 of 255 in the dump.
+- **Adding the layer to the scene barely changes it:** #3363 has mean 32.8 before (step 058) and 31.6 after (step 070).
+- **The scene already shows dark, flat bluish blobs on the floor** at the first point the dump saves it (step 016, inside
+  the main scene pass), before any step of the mist chain. If those blobs are the spots the user means, they are painted
+  inside the main scene pass, not by the mist layer (**unknown**, pending the user's look at
+  `work/lse/dumps_e/dump_5171/058_…png`).
+- **How that fits A against B is open:**
+  - with `048439bbb2371e35` left out, the spots were "pure black"; with it, a flat colour;
+  - so either something in the scene pass also reads the max map, or the spots the user means are the mist layer's after
+    all (**unknown**).
+
 ### Why the patches still look wrong (unknown; candidates, not tested)
 
 0. **Narrowed by `lse-c` and `lse-d`.** The program's input, its output and the reader's other maps are all plausible. What
@@ -224,6 +240,52 @@ in `work/lse/dumps_d/`):
     (**inferred**).
 - **GPU time stays under 16.7 ms**, so the CPU replay is the limit (**inferred**).
 
+### The level-3 CPU profile (`lse-e`, verified)
+
+**The run:** the sampler (`HOS_SAMPLE_ALL`) ran for 60 s in level 3, switched on by the watcher 70-130 s after the level
+started. The samples are 70 MB in `~/raiders/work/lse/e_all.txt` on the Deck. They were read there with T22c's
+`thread_prof.py` and `callees_of.py` against the build's binaries.
+
+**Busiest threads** (`HOS_PROFILE_EVERY=10`, % of a core, level 3):
+
+| Thread | Share |
+|---|---|
+| `mkw_vk order` (the replay) | 35-52 |
+| Presentation Thread | 18-42 |
+| `sead::MainThread` (the game) | 28-32 |
+| `mkw_vk recorder` | 17-19 |
+
+- About 2.8 cores in all. **No thread is saturated**, so the frame is held by the chain: the game's frame, then the replay
+  of it, then the present (as `T22c-order-thread.md` found on the hub route; **inferred** for level 3).
+
+**The order thread:** 1,023 running samples of 3,844.
+
+| Inclusive share | Hub route (`T22c-profile.md`) | Level 3 |
+|---|---|---|
+| `replay` | 86.2% | 92.3% |
+| `draw` | 60.2% | 49.3% |
+| `split_part` | 9.8% | **20.4%** |
+| `flush_ub_updates` | 7.4% | **16.8%** |
+| `gpu_buffer_bind` | 9.3% | 13.5% |
+| `build_descriptors` | 18.0% | 10.8% |
+| libc (leaf) | 20.2% | 20.0% |
+
+- **Under `flush_ub_updates`:**
+  - **62.1% is `gpu_buffer_bind`:** the Vulkan buffer behind each update's address, and whether the GPU wrote there;
+  - 17.5% is `stream_copy`, the bytes themselves;
+  - `ub_batch_emit` and `ub_batch_add` take 6.8% and 6.2%.
+- **So level 3's extra replay time is mostly per-update address lookups, not copying.** One lookup per run of updates to
+  the same buffer, rather than one per update, is the concrete lead. Its gain is bounded by about half of
+  `flush_ub_updates`' 16.8% of the replay (**inferred**).
+
+### Fog and distant scenery (the user's question)
+
+- **GPU (verified):** the GPU works 10-12 ms a frame in level 3, against a 21-25 ms frame. The fog layer is drawn at
+  384×216. Drawing the fog or the distant scenery is not what holds the frame rate.
+- **CPU (inferred):** the level's content can still cost CPU time. Every object the game draws sends uniform updates, and
+  level 3 sends 2-3 times the other levels' (above). Distant scenery or fog volumes may be part of that, but which game
+  objects send them is **unknown**. The profile shows where our time goes, not which objects cause it.
+
 ## What is left (the next steps, by problem)
 
 1. **The floor patches (problem 2):** the program's images are done (above). Next, one dump run in level 3 with
@@ -231,10 +293,14 @@ in `work/lse/dumps_d/`):
    - the upscaled layer;
    - the two depths it reads, and which frame wrote each;
    - the blend onto the scene.
-   That shows whether the layer turns flat or smears in the upscale. The watcher must be started with `setsid` (a `disown`ed
-   one died with its SSH session, so the first `lse-d` took no dump).
-2. **Problem 3:** a level-3 CPU profile with T22c-profile's sampler (`HOS_PROFILE_EVERY=10 HOS_SAMPLE_ALL=…` for a stretch
-   of the level), read for the update path. One Gaming Mode run.
+   That shows whether the layer turns flat or smears in the upscale. (Done in `lse-e`: the layer and its upscale are a faint
+   haze, and the scene already has flat floor blobs before them. Next: the user confirms which spots they mean, then
+   per-draw dumps of the main scene pass, `RX_VK_DUMP_EACH` with its programs, to name the draw that paints them.)
+   - **A Deck watcher must run as `systemd-run --user`.** SteamOS sets `KillUserProcesses=True`
+     (`/etc/systemd/logind.conf.d/killuserprocesses.conf`), so a script started over SSH dies when the session ends,
+     `disown` and `setsid` alike. The first `lse-d` took no dump for this reason.
+2. **Problem 3:** done in `lse-e` (above). Next: in `flush_ub_updates`, find the buffer once per run of updates to the same
+   buffer, not per update. Measure it behind a switch in one build: a level-3 run each way.
 3. **Problem 1:**
    - **Re-uploads:** upload only the written part of a large texture (the 85 MB re-upload) instead of all of it. Whether the
      write tracking has the range is **unknown**: read `vk_texture.cpp`'s re-upload path first.
@@ -258,10 +324,13 @@ in `work/lse/dumps_d/`):
 | `scripts/deck/build.sh --no-sync …` | exit 0, `build (lift): 290 s`, `/home/deck/raiders/work/sa/build/longshot` | met |
 | `run.sh lse-prep2 1800 --user-from …/lse/seed --args --prepare-shaders` | `prepared 21648 shader programs (38103 new, 20 failed …) in 49.6 s` | met |
 
-- **The real save:** `save.dat` md5 `6030255b7a97b10397ffb41148fad20c` before the build, after each preparation and `lse-ir`, after `lse-c`, `lse-d`,
+- **The real save:** `save.dat` md5 `6030255b7a97b10397ffb41148fad20c` before the build, after each preparation and `lse-ir`, after `lse-c`, `lse-d`, `lse-e`,
   `lse-a` and after `lse-b` (**verified**). Every run used a copy of `~/raiders/work/lse/seed`.
 - **Not in git** (`work/lse/`, scratchpad): the build and suite logs, and `spikes.py`, `windows.py`, `reup.py`.
-- **On the Deck:** `~/raiders/work/lse/` (`a.env`, `b.env`, `seed`), runs `lse-prep`, `lse-prep2`, `lse-a`, `lse-b`, and
-  the copy `longshot_shaders.bin` in the build folder.
+- **On the Deck:**
+  - `~/raiders/work/lse/`: `a.env`-`e.env`, the watchers, `seed`, `dumps*/`, and `e_all.txt` (the 70 MB samples);
+  - runs `lse-prep`, `lse-prep2`, `lse-ir`, `lse-a`-`lse-e`;
+  - in the build folder: the copy `longshot_shaders.bin`, and `lse-ir`'s `ir_048439bbb2371e35_compute.txt` and
+    `spv_048439bbb2371e35.spv`.
 - **A first suite run without the header switches** (`work/lse/suite.log`: 847 passed, 59 failed, 119 skipped) is not the
   baseline's command. 95 tests skipped for missing Vulkan and SPIR-V headers; it was run again with them (the row above).
