@@ -2,7 +2,7 @@
 
 Side task of T22c's close-out (the user check, `t22c-play`). Branch `task/level-spikes-and-ink-smear` from
 `task/T22c-order-thread` (`aa24bb18`), not pushed. Deck runs: `lse-prep`, `lse-prep2` (shader preparation over SSH),
-`lse-a`, `lse-b` (Gaming Mode, the shortcut, `steam_launch.sh --env … --user-from ~/raiders/work/lse/seed`, a copy of the
+`lse-a`, `lse-b`, `lse-c`, `lse-d` (Gaming Mode, the shortcut, `steam_launch.sh --env … --user-from ~/raiders/work/lse/seed`, a copy of the
 save `t22c-play` ended with). Logs and frame times in `work/runs/` only.
 
 **Short answer.**
@@ -100,7 +100,67 @@ save `t22c-play` ended with). Logs and frame times in `work/runs/` only.
   - level 2: the smearing in the same places in both.
 - **Speed:** the dispatch costs nothing measurable (level 3 at 42-50 fps in A, 40-50 in B).
 
-### Why the output is still flat (unknown; candidates, not tested)
+### The floor patches, followed further (runs `lse-ir`, `lse-c`, `lse-d`)
+
+**Bit 63 is a negation (inferred, from the lowering's own working code).**
+- The same IMAD form with a uniform register in place of the constant is lowered with bit 63 as the negation:
+  `case 0xe24` in `lower_to_maxwell.h`, `"RZ, RZ, -UR4"`, emitted the same way. IADD3's cbuf form (0xa10) takes bit 63 the
+  same way. Both run in many of the game's programs that are drawn right.
+- Mesa's NAK encoder could not be read: gitlab.freedesktop.org refused the automated fetch, and the GitHub path tried
+  returned 404.
+
+**What the program does** (`work/lowfail_all/5_048439bbb2371e35.bin`, listed with the lowering's own opcode names):
+- a max filter over a (2N+1)² neighbourhood of a 256×256 R16 texture, N = c[3][8], starting from 0;
+- one `SUST` per texel of the 61×73 R32F image.
+- R16 = −N is the loop's start (+0x190, +0x1f0), compared with +N (+0x0d0, +0x500, +0x590). So the negation is what the
+  program needs (**inferred**).
+
+**Its translation** (`lse-ir`: a headless `--prepare-shaders` with `RX_VK_NO_PROGRAM_CACHE=1 RX_VK_PREPARE_AGAIN=1
+RX_VK_IR=048439bbb2371e35`; the program cache's md5 and the real save unchanged):
+- **The IR** has `INeg32(GetCbufU32 #3, #8)`, the loop's `SGreaterThan(-N, N)`, `ImageSampleExplicitLod … #0` (LOD 0)
+  and `FPMax32`.
+- **The SPIR-V** (`spirv-val`) fails only the uniform-buffer array stride rule, which the renderer's
+  `uniformBufferStandardLayout` use allows.
+- **One oddity:** this variant declares the R16 texture as `OpTypeImage %u32` and bitcasts the samples to float.
+  Vulkan leaves that undefined for a normalized format. Whether AMD returns the float bits anyway, and whether the variant
+  used in play (`000d9900000b8e57`) does the same, is **unknown**.
+
+**Its input and output as replayed** (`lse-c`, two frame dumps 20 s and 30 s apart in level 3; `RX_VK_DUMP_FILE` touched
+by a watcher on the Deck, `RX_VK_DUMP_SAMPLED`, `RX_VK_DUMP_ONLY_W=61,256`; pictures in `work/lse/dumps/`):
+- **The chain:** six compute dispatches each frame:
+  - `1564f77afaf43c7f` writes an RG16F 256×256 image and the R16 256×256 #3350;
+  - `2c9edf45…`, `4a7a7b8f…`, `e0aa5267…` and `78dc376d…` follow, the last feeding `1564f77a…`'s next frame (a ping-pong);
+  - `048439bbb2371e35` reads #3350 and writes #3304.
+- **The input #3350 is varied:** red 64-255.
+- **The output #3304 is varied, not flat:** 198 and 253 distinct values (**verified**). Bands of exact zeros run along its
+  edges: 7-9 columns on the right, rows at the bottom or top. They move between the dumps, as a window that follows the
+  camera past the field's edge would (**inferred**).
+- **So the program now does its job.** The flat colour is downstream.
+
+**Who reads it** (`lse-d`, two dumps in level 3, with `RX_VK_DUMP_SAMPLED` and `RX_VK_DUMP_EACH` for the reader; pictures
+in `work/lse/dumps_d/`):
+- **Draw program `7d9b56e756e73f2c`** renders a 384×216 layer from:
+  - our map;
+  - the wave texture;
+  - **#2921**, a 61×73 R32F map with 15 distinct values (a stepped height grid);
+  - **#2956**, a 61×73 R8 map with 7 distinct values (an outline of the level);
+  - a 384×216 R16F depth made from the scene's depth by `25ee961b11ca14bd`;
+  - a 128×128 R8 texture and two 2048×2048 ones.
+- **Nothing on the GPU writes #2921 or #2956** in the dumped frames. They are the game's own data and are not empty
+  (**verified**), so "the CPU maps stay empty" is ruled out.
+- **The layer** (#3330) is a dim grey band across the screen with dark silhouettes over it: a low-resolution mist or
+  shallow-surface layer (**inferred**).
+- **The upscale:** draw `e5168f0386398e2e` brings it to 768×432 with a depth-aware upscale. It reads a 768×432 R16F depth
+  (#3322) and the 384×216 one (#3324).
+  - A wrong or stale depth there would bleed the layer across geometry edges, which would look like smearing on ramps and
+    platforms (**inferred**).
+  - The 768-wide targets were left out of the dump (`RX_VK_DUMP_ONLY_W`), so the upscale's result is **unknown**.
+
+### Why the patches still look wrong (unknown; candidates, not tested)
+
+0. **Narrowed by `lse-c` and `lse-d`.** The program's input, its output and the reader's other maps are all plausible. What
+   is left is the reader's layer itself or its depth-aware upscale and blend (`e5168f0386398e2e` and after). Candidates 1-3
+   below are kept for the record; 1 and 3 are unlikely now.
 
 1. **The negation's meaning.** If bit 63 is not a negation here, R16 is −c instead of c, which could make the output flat.
    - Settles it: an Ampere reference for IMAD's cbuf modifiers (NAK's `sm70_encode.rs` read locally, or nvdisasm on the
@@ -166,10 +226,13 @@ save `t22c-play` ended with). Logs and frame times in `work/runs/` only.
 
 ## What is left (the next steps, by problem)
 
-1. **The floor patches (problem 2):**
-   - settle bit 63 (a reference, or a one-run A/B with the negation dropped behind a translator switch in the stamp);
-   - then read the program's other instructions;
-   - then check its images as replayed.
+1. **The floor patches (problem 2):** the program's images are done (above). Next, one dump run in level 3 with
+   `RX_VK_DUMP_EACH=e5168f0386398e2e` and `RX_VK_DUMP_ONLY_W=384,768,1536`:
+   - the upscaled layer;
+   - the two depths it reads, and which frame wrote each;
+   - the blend onto the scene.
+   That shows whether the layer turns flat or smears in the upscale. The watcher must be started with `setsid` (a `disown`ed
+   one died with its SSH session, so the first `lse-d` took no dump).
 2. **Problem 3:** a level-3 CPU profile with T22c-profile's sampler (`HOS_PROFILE_EVERY=10 HOS_SAMPLE_ALL=…` for a stretch
    of the level), read for the update path. One Gaming Mode run.
 3. **Problem 1:**
@@ -195,7 +258,7 @@ save `t22c-play` ended with). Logs and frame times in `work/runs/` only.
 | `scripts/deck/build.sh --no-sync …` | exit 0, `build (lift): 290 s`, `/home/deck/raiders/work/sa/build/longshot` | met |
 | `run.sh lse-prep2 1800 --user-from …/lse/seed --args --prepare-shaders` | `prepared 21648 shader programs (38103 new, 20 failed …) in 49.6 s` | met |
 
-- **The real save:** `save.dat` md5 `6030255b7a97b10397ffb41148fad20c` before the build, after each preparation, after
+- **The real save:** `save.dat` md5 `6030255b7a97b10397ffb41148fad20c` before the build, after each preparation and `lse-ir`, after `lse-c`, `lse-d`,
   `lse-a` and after `lse-b` (**verified**). Every run used a copy of `~/raiders/work/lse/seed`.
 - **Not in git** (`work/lse/`, scratchpad): the build and suite logs, and `spikes.py`, `windows.py`, `reup.py`.
 - **On the Deck:** `~/raiders/work/lse/` (`a.env`, `b.env`, `seed`), runs `lse-prep`, `lse-prep2`, `lse-a`, `lse-b`, and
