@@ -6,6 +6,15 @@ performance changes one at a time, each measured on the Deck. Branch `task/T22c-
 
 Every claim is **verified** (the command, file or log line named) unless it says **inferred** or **unknown**.
 
+> **Correction (2026-12-19, T22c close-out).** The scripted route does not always play out the same way. The same inputs
+> end either at the dock (the player takes damage, the water, a fight), the heavier outcome, or stuck in the fence
+> enclosure, the lighter one. Two of the three baseline runs below (`pk-base2`, `pk-base3`) took the dock path. Every
+> recorder-thread run took the fence path (`work/t22c/picks/eye/paths_rec.png`).
+> - On the same path, the recorder thread's gain is about +1 to +3 fps (`pk-base1`, fence, 53.9, against 54.6-56.8), not
+>   +6.8.
+> - It is still kept. Longshot measured the same on the Deck, and every recorder run is above the fence baseline.
+> - `T22c-sixty-fps.md`, "Close-out", has the path check for every A/B of T22c.
+
 ## Short answer
 
 - **Kept: the recorder thread, Raiders' Auto default.** On the T17 route, `RX_VK_RECORDER=thread` gave **54.6 / 56.8 / 56.8

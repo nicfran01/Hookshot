@@ -845,3 +845,173 @@ So it is kept:
   - **The peek's patch:** `measure_and_peek.patch` (the counters and `RX_VK_SETTLE_PEEK`, reverted).
   - **Outputs:** `held60.txt`, `ab*.out`, `measure.out`, `default.out`, `suite.log`, the Deck build logs, and `eye/`, the
     side-by-side images (game pictures: they stay in `work/`).
+
+## Close-out (2026-12-15 to 2026-12-19): the remaining leads, step 5 and Gate 2
+
+After session 4 the user chose to pull from Longshot rather than take session 5's planned lead, then to close the task
+short of 60. The work in between has reports of its own (summaries below). This section gives the acceptance (step 5),
+corrections to earlier A/Bs, the Gate 2 statement and what is left for the user (step 6).
+
+### The work since session 4
+
+- **Longshot's latest moved to a Rust builder that only builds Ocarina**, so there is no plain merge
+  (`BLOCKER-T22c-2026-12-15-longshot-rust.md`). Its runtime changes were taken one at a time instead.
+- **`T22c-longshot-picks.md`:**
+  - the recorder thread became Raiders' Auto default (`gpu/vk/raiders_threads.h`), corrected below to about +1 to +3 fps;
+  - #2030's event-driven order watch was tried and reverted.
+- **`T22c-perdraw-port.md`:** Longshot's 11-commit per-draw replay series was ported.
+  - **Speed:** +4.1 fps on the route (58.1 against 54.0, one build, three pairs, all in the fence enclosure).
+  - **Correctness:** 0 mismatches over about 500 M checks with every check mode on.
+- **`T22c-order-thread.md`:** the order thread's long hold is the frame's main replay (~9.6 ms after the main thread's
+  signal), which the present must wait for anyway.
+  - `RX_VK_WATCH_WAKE` was tried and reverted (no gain).
+  - The `RX_VK_LOG_SETTLE` counters were added.
+- **`T22c-profile.md`:** a profile of that replay.
+  - `RX_VK_PIN_SPAN` was kept: one pin a look, +0.5 fps, and the lower p99 in every pair.
+  - The recorder on the reserved core's sibling was worse.
+
+### Correction: the route has two outcomes
+
+The scripted T17 route does not always play out the same way. With the same inputs, the player either reaches the
+**dock** (takes damage, the water, a fight), or ends **in the fence enclosure** (often against the wooden wall,
+spraying ink). The dock is the heavier scene: about 7 fps slower on the picks build (`pk-base1` fence 53.9 against
+`pk-base2`, `-3` dock 47.1, 46.9).
+
+**Verified from each run's late screenshots** (`work/t22c/picks/eye/paths_*.png`):
+
+| A/B | Off arm | On arm | Effect |
+|---|---|---|---|
+| Session 3 (`RX_VK_READBACK_LATE`) | dock | dock | none: +3.8 fps stands |
+| Session 4 (`RX_VK_SETTLE_LATE`) | dock | `on2` dock (46.7), `on1` and `on3` ended in the fence (52.2, 50.1) | on the matched path the gain is about +1 fps (46.7 against 45.5-45.7), not +4.1; kept (its own cost fell from 1.6 ms a call to 0.01) |
+| The recorder thread (picks) | two of three dock | all fence | about +1 to +3 fps on the matched path, not +6.8; kept |
+| The per-draw series, `RX_VK_PIN_SPAN`, `RX_VK_WATCH_WAKE` | fence enclosure | fence enclosure | none: those results stand |
+
+- **Which outcome a run takes is not yet known.** Runs with the late readbacks off took the dock path today (`ui3-late0`,
+  `-late0-b`, `pf-pop-late0`). The default build took the fence path, capped at 46 fps too (`ui3-cap46`), so it is not
+  the speed alone (**inferred**).
+- **An open item, below:** a measure that depends on how a fight goes is a weak one.
+
+### Step 5: the acceptance runs (the final build)
+
+- **The build:** `task/T22c-order-thread` at the pin-span commit. `vk_replay.cpp` md5 `f7a87add…` on both machines.
+  `scripts/deck/build.sh` with T22's switches, exit 0. Its renderer source is the branch head's.
+- **The runs:** the task's route command, unchanged, through `work/t22d/deckrun.sh` (`work/t22c/picks/accept.sh`).
+- **The real save:** `save.dat` md5 `6030255b7a97b10397ffb41148fad20c` before and after every run of the close-out
+  (`work/t22d/saves.txt`).
+
+| Run | Line 1: slowest 10 s window | Line 2: slowest time-log window | Line 3: p99 | Mean fps | 1% low | p50 | p95 | Over 16.7 / 33.4 ms | ub (median) | Path | Skips / lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `c60-final1` | 568 (fails) | 0.961 (fails) | 20.07 ms (passes) | 59.1 | 35.7 | 16.79 | 18.62 | 53.5% / 0.33% | 2,221 (high) | enclosure | 0 / 0 |
+| `c60-final2` | 559 (fails) | 0.963 (fails) | 19.88 ms (passes) | 58.7 | 34.1 | 16.90 | 18.59 | 58.7% / 0.34% | 2,221 (high) | fence | 0 / 0 |
+| `c60-final3` | 561 (fails) | 0.969 (fails) | 19.94 ms (passes) | 59.0 | 34.1 | 16.81 | 18.60 | 54.6% / 0.33% | 2,221 (high) | fence | 0 / 0 |
+
+- **Every 10 s window from 90 s** (`work/t22c/picks/final_held60.txt`):
+  - `final1`: 568 586 595 586 594 594 595 587 596 595 594 592 591 589 594 589 596 591 594 584 591 590 593 592;
+  - `final2`: 559 581 592 583 581 586 588 589 591 591 587 586 589 589 590 589 586 586 589 588 589 588 584 598;
+  - `final3`: 561 584 593 588 587 587 590 590 592 591 589 588 591 591 591 592 589 591 591 593 593 590 592 599.
+- **Reading them:**
+  - The slowest window is the first one (90-100 s) in every run.
+  - After it, the windows sit at 581-599. 17 of 23 in `final1` and 15 of 23 in `final3` reach 590, and 5 of 23 in `final2`.
+- **Against session 1's baseline:** 513-523 frames and 0.848-0.859, and T22d's synced build at 393-398 and 0.66-0.76.
+
+**The picture** (`ui3c`, the task's command, and `gear-final`):
+- **T17c's region check** (`scripts/raiders_framelog.py work/runs/ui3c/framelog --regions 60`): HUD bottom left 9.7 per
+  1,000, the higher control region (bottom centre) 47.1, and **0 events of 36 or more blocks**. **T17c's criteria hold**
+  (9.7 ≤ 94.2).
+- **The gear menu** against T22d's `gear-post` (`work/t22d/gearcmp.py` from present 4,200):
+  - from present 4,500, the nearest-shot mean difference is 0.89-3.23, against the menu's own motion of 2.28-2.88;
+  - at 4,200 the final run had not opened the menu yet (a faster run reaches each present sooner).
+  - The same picture.
+- **Offline:** `gear-final --net-check`: `24 samples every 5 s, 0 failures`.
+- **The rise in one-frame jumps, looked into.** Against T22d's `ui3s`:
+
+  | Region (per 1,000) | `ui3s` | `ui3c` | `ui3c2` |
+  |---|---|---|---|
+  | Bottom-centre control | 5.6 | 47.1 | 49.3 |
+  | World 1-2 blocks | 27.4 | 111.3 | 108.2 |
+
+  - **Turned off one at a time on the final build:**
+
+    | Turned off | Bottom centre | World 1-2 |
+    |---|---|---|
+    | the late readbacks (`ui3-late0`, `-late0-b`) | 8.0-9.2 | 35.0-36.6 |
+    | the per-draw series (`ui3-ser0`) | 7.8 | 35.8 |
+    | the recorder thread (`ui3-rec0`) | 67.2 | 120.5 |
+    | nothing, capped at 46 fps (`ui3-cap46`) | 43.4 | 99.6 |
+
+  - **What they are:** the framelog's own frames (`work/t22c/picks/fl_region_sheet.py`, 8 samples over the run) show the
+    player's ink spray changing shape from frame to frame, close up against a wall.
+  - **Where the runs were:** at 100-300 s, every default run is in the fence enclosure spraying the wall, and the runs
+    that turned a switch off are on the dock path (`work/t22c/picks/eye/route_times.png`).
+  - **The full-frame captures** of one stretch (`pf-pop-def`, `pf-pop-late0`) show no geometry popping. The largest
+    events are the ink trail and fast camera turns.
+  - **So the counts follow the route's outcome, not a renderer change** (**inferred**: a run cannot be held to one path
+    to prove it).
+
+**Not run here** (the user's part): the level run as T17c's `flick1`, the user check in Gaming Mode, and step 6. The
+exact steps are in the hand-over.
+
+### The Mac checks
+
+- `.venv/bin/python -I -B tests/run_all.py --jobs 4` on the branch head (`work/t22c/picks/suite6.log`): `938 passed, 63
+  failed, 23 skipped in 1350 s`.
+- The 63 failures are the baseline's names, as session 4 had them (the T22d list plus the flaky `test_sampler_admission`
+  case); none new, none gone.
+- No `<name> 2|3.<ext>` copies before the run.
+
+### Gate 2 (step 7)
+
+**60 is not held on the T17 route.**
+- **The check:** each of the three runs fails lines 1 and 2 and passes line 3.
+  - The slowest 10 s window is 559-568 frames, against 590.
+  - The slowest time-log window is 0.961-0.969, against 0.98.
+  - p99 is 19.9-20.1 ms.
+- **The speed** (`HOS_RAIDERS_TIME_LOG`): the game runs at 0.96-0.97 of its own speed in its slowest windows, and 0.98-0.998
+  in most others.
+- **The route:** 58.7-59.1 fps from 90 s, on the fence/enclosure outcome. The dock outcome was not measured on this build
+  (**unknown**; about 7 fps slower on the picks build).
+- **From where the task started:** 41.9-46.3 fps on T22d's synced build (and 54.1-57.7 pre-sync).
+
+**What was tried** (sessions 1-4, then the five reports above):
+- **Kept:** the late 0x3980 readback; the settle; the recorder thread; Longshot's per-draw series; one pin a look.
+- **Reverted:** `collect_in`'s first lead; the peek; #2030; the wake.
+- **Measured:** the order thread's hold is the frame's critical path.
+
+**The options left:**
+1. **Per-draw work, a little at a time** (`T22c-profile.md`, "Where the rest is"): `program_for` and `still_valid`,
+   `answer_handles`, `gpu_buffer_bind` with `texture_gpu_wrote`, the part's uniform flush. A few percent each.
+2. **Recording the frame's three main submissions on two threads.** It needs the replay's state split: a large change, with
+   **unknown** cost and risk.
+3. **Accept ~59 fps:** the game at 0.96-0.98 of its speed in its slowest stretches, with T24 shipping the build as it is.
+4. **T22b's option A** (real time below 60), by the user's decision only.
+
+### Open items added
+
+- **A route that plays out the same way.** The T17 route's outcome (dock or fence) depends on the build and on chance, and
+  the two differ by about 7 fps. A measure for later tasks needs either a route without a fight or a check of the path in
+  each run (the late screenshots, as here).
+- **The dock outcome on the final build** (**unknown**): the next time it appears, its windows and time log belong in this
+  report.
+
+### Generic fixes for T25 (Longshot's tracker)
+
+- **`RX_VK_PIN_SPAN`** (one `ReplayPin` a look in `schedule`). Generic, but its gain is small (+0.5 fps, p99 lower in each
+  pair). It would need Longshot's own measure first.
+- **`tests/test_vk_draw_overhead_lean.py` and `tests/test_push_words_bulk.py`:** off Windows, each names its program after
+  its header folder (`tmp/good`), so the link fails (errno 21). Taken here as `<name>.exe` on every OS.
+
+### State left behind
+
+- **Branches, each on the one before it, none pushed:**
+  - `task/T22c-raiders-sixty-fps` at `34ef64dc` (session 4);
+  - `task/T22c-longshot-picks` (the blocker report, the recorder default, #2030 and its revert);
+  - `task/T22c-perdraw-port` (the 11 ports, two test commits, its report);
+  - `task/T22c-order-thread` (the counters, the wake and its revert, `RX_VK_PIN_SPAN`, the reports and this section): the
+    task's head.
+- **The Deck:** the final build. The close-out's runs: `c60-final1`-`3`, `ui3c`, `ui3c2`, `ui3-late0`, `ui3-late0-b`,
+  `ui3-rec0`, `ui3-ser0`, `ui3-cap46`, `gear-final`, `pf-pop-def`, `pf-pop-late0` (601 PNGs each) and `op-prof`
+  (258 MB `all.txt`). They can be deleted once read.
+- **On the Deck for step 6:** `~/raiders/work/t22c/route_env.txt`, the route's switches for a Gaming Mode run through
+  `steam_launch.sh --env`.
+- **Not in git** (`work/t22c/picks/`): `accept.sh`, `ui3_attr.sh`, `pop2.sh`, `region_tr.py`, `fl_region_sheet.py`,
+  `fl_times.py`, `paths_sheet.py`, the outputs, and `eye/` (game pictures).
