@@ -948,8 +948,27 @@ spraying ink). The dock is the heavier scene: about 7 fps slower on the picks bu
   - **So the counts follow the route's outcome, not a renderer change** (**inferred**: a run cannot be held to one path
     to prove it).
 
-**Not run here** (the user's part): the level run as T17c's `flick1`, the user check in Gaming Mode, and step 6. The
-exact steps are in the hand-over.
+**The user check and the level run** (`t22c-play`, 2026-12-19, Gaming Mode, the shortcut, a copy of `t17_user_play`; hub,
+then levels up to level 3):
+- **What the user reported:**
+  - lag spikes when many enemies spawn, when an enemy is defeated, and when a treasure is collected (middle and end of a
+    level);
+  - smearing on some objects in levels (ramps, platforms). The user's reading: the effect meant to cover the screen when
+    the player steps in enemy ink does not show, and the environment smears instead;
+  - level 3 at about 40-45 fps almost throughout.
+- **The run's log** (`work/runs/t22c-play`, **verified**):
+  - 56,243 frames in 1,040 s, 54.1 fps on average;
+  - 600-900 s at 39-48 fps per 30 s, the level-3 stretch;
+  - 112 frames over 50 ms, 43 of them over 100 ms;
+  - 0 device lost.
+  - **41 skipped draws, all at `vk_draw.cpp:14095`:** a compute dispatch skipped because its program was not ready or
+    failed (`if (!cp || !cp->ready... || cp->failed) SKIP_HERE()`). Whether that dispatch is the ink-on-screen effect is
+    **unknown**; it is the first thing to check.
+  - The real save was unchanged (`6030255b…`).
+- **Verdict:** the hub and levels play, but the user check does not pass as written: spikes, a missing effect with smearing,
+  and level 3 slow. These are carried to a session of their own (the hand-over prompt). The earlier smear and level-lag work
+  is `level-lag-and-smear.md` (2026-11-17).
+- **Step 6** (gamescope, power) **moved to T24** by the user's decision (T24 step 8).
 
 ### The Mac checks
 

@@ -77,6 +77,17 @@ ssh $DECK_HOST 'ls ~/Games/raiders/bin/longshot ~/Games/raiders/longshot_env.txt
 # the AppImage contains no game data:
 ssh $DECK_HOST 'cd /tmp && ~/RaidersRecomp-*.AppImage --appimage-extract >/dev/null && find squashfs-root -name "*.nso" -o -name "image.bin" -o -name "*.bntx*" -o -name "*.bfsha*" | wc -l'   # 0
 ```
+8. **Moved here from T22c step 6 (2026-12-19, the user's decision): gamescope's frame limit and power.** These collect
+   the launch settings, so they belong where the launch is decided. In Gaming Mode, run the T17 route through the shortcut
+   (launch options `<name> --env /home/deck/raiders/work/t22c/route_env.txt --user-from
+   /home/deck/raiders/work/t17_user_seed`, about 6 minutes each, controller untouched):
+   - frame limit off, and at 60;
+   - TDP limit 15 W and 10 W, each with Longshot's GPU clock as it ships and with `RX_VK_GPU_CLOCK=0`.
+   Report T22c's held-60 check lines and the speed for each, and choose the launch's settings from them: the frame limit,
+   and whether `HOS_FPS_CAP` has any use left (Desktop Mode, battery). Check each run's route outcome (dock or fence,
+   `T22c-sixty-fps.md` "Close-out"), since the two differ by about 7 fps. Skip any of these that the chosen launch makes
+   moot.
+
 User check: launch from Gaming Mode, play, save, quit, relaunch and continue. This is the M8 exit.
 
 ## Report
