@@ -2,7 +2,7 @@
 
 Side task of T22c's close-out (the user check, `t22c-play`). Branch `task/level-spikes-and-ink-smear` from
 `task/T22c-order-thread` (`aa24bb18`), not pushed. Deck runs: `lse-prep`, `lse-prep2` (shader preparation over SSH),
-`lse-a`-`lse-e` (Gaming Mode, the shortcut, `steam_launch.sh --env … --user-from ~/raiders/work/lse/seed`, a copy of the
+`lse-a`-`lse-e`, `lse-f1` (Gaming Mode, the shortcut, `steam_launch.sh --env … --user-from ~/raiders/work/lse/seed`, a copy of the
 save `t22c-play` ended with). Logs and frame times in `work/runs/` only.
 
 **Short answer.**
@@ -172,6 +172,38 @@ in `work/lse/dumps_d/`):
   - so either something in the scene pass also reads the max map, or the spots the user means are the mist layer's after
     all (**unknown**).
 
+**The floor blobs are the level's ink** (the user confirmed the blobs in `lse-e`'s step 058 picture are the spots):
+- **Before the scene, three draws update 6400×6400 maps** (`lse-e` dump log):
+  - `6efa4b1e6c2c395b` writes an RG16F map (#1796);
+  - `02640cd546ff974b` writes an RG8 **signed** map (#1799) from #1796. That is the usual format for normals: the ink's
+    relief (**inferred**);
+  - `7aaac42e0a5689b5` and `bde1247ec233e52b` paint the RG8 coverage map #1793 **while sampling it**, with 32×32 brush
+    textures: one draw in the first dumped frame, six in the second.
+- **The scene draws that read the ink maps** (#1793 as `R8G8_UNORM`, #1799 as `R8G8_SNORM`) are `0befcd09f4bf61f2`,
+  `d5f6e97c79fc244e` and `c962e58f0dcc308f`: the floor's materials (**inferred**).
+- **Nothing else draws from the mist chain's images:** in the dump only the mist draw reads them. So how the A/B of
+  `048439bbb2371e35` changed the blobs (black against flat colour) is **unknown**.
+
+**Tried and reverted: a barrier between ink-painting draws** (`RX_VK_SELF_SAMPLE_SPLIT`, commits `edc1ac05`, `654d33e3`,
+reverted in `de02d858`, `5159f173`):
+- **The finding:** in the second dumped frame, three draws painting #1793 shared one pass (the same dump step, 020) with no
+  barrier. `draw_hazards` leaves a draw's own targets out of the hazard (`samples & ps.written & ~writes`).
+- **The change:** a draw sampling a target an earlier draw of its pass wrote got a pass of its own, its own targets
+  included.
+- **`lse-f1`** (Gaming Mode, the change on):
+  - **The picture:** the blobs still looked wrong and still smeared (the user).
+  - **The speed:** the hub ran at **15-36 fps** in its first minute, against 52-60 in `lse-a`. Level 3 ran at 47-49.
+  - **Caches warm** (`compiled 0` in play, the pipeline cache files read), so the cost is the extra passes. They hit small
+    targets too, such as the 153×86 passes of `f3f1dd8e6e47d09a` and `5f041c9647f10cb4`, not only the ink map.
+- **Reverted:** the tree equals `e430adc1` in `gpu/` and `tests/`. The Deck was rebuilt from it (exit 0, hot flags
+  `006be0dfa5`, `vk_draw.cpp` md5 `f3cb174b…` on both machines).
+- `lse-f2` (the old rule) was not run: it is the behaviour of every earlier run.
+
+**Not settled:**
+- whether the Deck's driver renders and blends into `R8G8_SNORM` as the game expects. `vulkaninfo` prints nothing over
+  SSH. If negative values were lost, the ink's normals would lose their relief (**unknown**);
+- how the floor materials above read the ink maps.
+
 ### Why the patches still look wrong (unknown; candidates, not tested)
 
 0. **Narrowed by `lse-c` and `lse-d`.** The program's input, its output and the reader's other maps are all plausible. What
@@ -294,8 +326,10 @@ started. The samples are 70 MB in `~/raiders/work/lse/e_all.txt` on the Deck. Th
    - the two depths it reads, and which frame wrote each;
    - the blend onto the scene.
    That shows whether the layer turns flat or smears in the upscale. (Done in `lse-e`: the layer and its upscale are a faint
-   haze, and the scene already has flat floor blobs before them. Next: the user confirms which spots they mean, then
-   per-draw dumps of the main scene pass, `RX_VK_DUMP_EACH` with its programs, to name the draw that paints them.)
+   haze, and the scene already has flat floor blobs before them. The user confirmed the floor blobs; they are the ink: the ink-map draws and the floor
+   materials are named above. A barrier between ink-painting draws was tried and reverted (no change to the blobs, the hub
+   at 15-36 fps). Next: check `R8G8_SNORM` rendering on the Deck (`vulkaninfo` in Desktop Mode); dump the 6400×6400 maps
+   (#1793, #1799) to see whether they hold the ink's coverage and relief; then the floor materials' translation.)
    - **A Deck watcher must run as `systemd-run --user`.** SteamOS sets `KillUserProcesses=True`
      (`/etc/systemd/logind.conf.d/killuserprocesses.conf`), so a script started over SSH dies when the session ends,
      `disown` and `setsid` alike. The first `lse-d` took no dump for this reason.
