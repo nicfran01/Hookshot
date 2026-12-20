@@ -7846,14 +7846,6 @@ void reactive_scene_draw(VkCommandBuffer cmd, const Program& p, const NvnState& 
     end_pass(cmd);   // (a copy cannot be made in a pass)
     reactive::copy_scene(cmd, at.color[0], at.color_level[0], at.color_layer[0], at.width, at.height);
 }
-/// (raiders) The targets that make a draw a hazard with what its pass already wrote: what it samples that an earlier draw of the
-/// pass wrote, its own targets included. Raiders paints its ink into a 6400x6400 map with several draws a frame that each sample
-/// the map and write it (bde1247ec233e52b, 7aaac42e0a5689b5): with the draw's own targets left out (self_split false, the old
-/// rule, RX_VK_SELF_SAMPLE_SPLIT=0) the second and third of one pass read it with no barrier after the first's writes. A draw that
-/// samples only what it writes itself (nothing earlier in the pass wrote it) is still left as it is
-uint16_t hazard_samples(uint16_t samples, uint16_t written, uint16_t writes, bool self_split) {
-    return (uint16_t)(samples & written & (self_split ? 0xFFFFu : (uint16_t)~writes));
-}
 // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 5: a draw that samples what its pass wrote gets a pass of its own)
 /// A draw that samples a target this pass already wrote, or writes a target an earlier draw of this pass sampled: in
 /// a pass of its own, after a full barrier (begin_pass makes it), as for the clears above: in one pass the GPU orders
@@ -7890,9 +7882,7 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
         for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
     }
     if (!same) return writes;   // (other targets: begin_pass ends this pass with a barrier anyway)
-    // ((raiders) RX_VK_SELF_SAMPLE_SPLIT=0: the draw's own targets left out of the hazard, as before: hazard_samples)
-    static const bool self_split = !getenv("RX_VK_SELF_SAMPLE_SPLIT") || atoi(getenv("RX_VK_SELF_SAMPLE_SPLIT")) != 0;
-    const char* kind = hazard_samples(samples, ps.written, writes, self_split) ? "samples a target the pass wrote" : nullptr;
+    const char* kind = (samples & ps.written & ~writes) ? "samples a target the pass wrote" : nullptr;
     if (!kind && writes_sampled_target(writes, ps.sampled_targets))
         kind = "writes a target an earlier draw sampled";
     if (!kind) return writes;
