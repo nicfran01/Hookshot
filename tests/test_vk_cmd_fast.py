@@ -504,7 +504,8 @@ def main():
         .replace("/* PACK_TEMPLATE_DATA */", block(draw, "void pack_template_data("))
         .replace("/* PUSH_CONSTANTS */", block(draw, "void push_constants("))
         .replace("/* BEGIN_PASS */", block(draw, "void begin_pass("))
-        .replace("/* DRAW_HAZARDS */", block(draw, "uint16_t draw_hazards("))
+        # ((raiders) draw_hazards decides its hazard by hazard_samples, cut out with it)
+        .replace("/* DRAW_HAZARDS */", block(draw, "uint16_t hazard_samples(") + "\n" + block(draw, "uint16_t draw_hazards("))
     )
 
     with tempfile.TemporaryDirectory(prefix="vk-cmd-fast-") as tmp:
